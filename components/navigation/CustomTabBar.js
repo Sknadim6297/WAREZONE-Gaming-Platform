@@ -43,7 +43,13 @@ export default function CustomTabBar({ state, navigation }) {
                   canPreventDefault: true,
                 });
                 if (!focused && !event.defaultPrevented) {
-                  navigation.navigate(route.name);
+                  // jumpTo keeps tab scenes in sync on web; navigate can update
+                  // the URL while leaving the previous tab content visible.
+                  if (typeof navigation.jumpTo === 'function') {
+                    navigation.jumpTo(route.name);
+                  } else {
+                    navigation.navigate(route.name);
+                  }
                 }
               }}
               activeOpacity={0.85}

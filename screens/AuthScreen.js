@@ -46,6 +46,7 @@ export default function AuthScreen({ navigation, route }) {
   const [email, setEmail] = useState('');
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [referralCode, setReferralCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [toast, setToast] = useState({ visible: false, message: '', type: 'error' });
@@ -82,6 +83,7 @@ export default function AuthScreen({ navigation, route }) {
     setEmail('');
     setLoginId('');
     setPassword('');
+    setConfirmPassword('');
     setReferralCode('');
     setShowPassword(false);
   };
@@ -126,6 +128,14 @@ export default function AuthScreen({ navigation, route }) {
       showToast('Password must be at least 6 characters', 'warning');
       return;
     }
+    if (!confirmPassword) {
+      showToast('Please confirm your password', 'warning');
+      return;
+    }
+    if (password !== confirmPassword) {
+      showToast('Passwords do not match', 'warning');
+      return;
+    }
 
     setSubmitting(true);
     const result = await register({
@@ -135,6 +145,7 @@ export default function AuthScreen({ navigation, route }) {
       phone: digitsOnlyPhone(phone),
       email: email.trim(),
       password,
+      confirmPassword,
       referralCode: referralCode.trim(),
     });
     setSubmitting(false);
@@ -306,6 +317,16 @@ export default function AuthScreen({ navigation, route }) {
               rightLabel={showPassword ? 'Hide' : 'Show'}
               onRightPress={() => setShowPassword(!showPassword)}
             />
+
+            {!isLogin && (
+              <AuthTextField
+                icon="lock-check-outline"
+                placeholder="Confirm Password"
+                value={confirmPassword}
+                onChangeText={setConfirmPassword}
+                secureTextEntry={!showPassword}
+              />
+            )}
 
             {!isLogin && (
               <AuthTextField

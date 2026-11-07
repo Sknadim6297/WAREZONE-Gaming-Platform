@@ -6,6 +6,7 @@ const { notifyWinningCredited, notifyWinningReversed } = require('./tournamentPu
 const { notifyUser, buildEventKey, SCREENS } = require('./notificationService');
 const { logAdminAction } = require('./adminAudit');
 const { getWithdrawableBalance } = require('./walletFreezeService');
+const { assertTransactionsForRealMoney, TRANSACTIONS_REQUIRED_CODE } = require('./mongoTxn');
 
 /** Waiting period after winner publish before auto wallet credit. */
 const PAYOUT_WAIT_MS = 10 * 60 * 1000;
@@ -187,6 +188,15 @@ async function autoCreditPendingForTournament(tournamentId) {
  * Atomic PENDING → PROCESSING → PAID.
  */
 async function processPayoutCredit(payoutId, { tournamentName, force = false } = {}) {
+  try {
+    await assertTransactionsForRealMoney();
+  } catch (err) {
+    if (err.code === TRANSACTIONS_REQUIRED_CODE) {
+      return { ok: false, code: TRANSACTIONS_REQUIRED_CODE, error: err.message };
+    }
+    throw err;
+  }
+
   const existing = await WinnerPayout.findById(payoutId);
   if (!existing) {
     return { ok: false, code: 'NOT_FOUND' };

@@ -266,15 +266,18 @@ function PersonalHero({ mine }) {
 
   return (
     <Animated.View style={[styles.heroWrap, { transform: [{ scale }] }]}>
-      <LinearGradient
-        colors={won ? ['#3A2E0A', '#1A1408', '#0F0C08'] : ['#152033', '#10141F', '#0B0F18']}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={[styles.heroCard, won ? styles.heroWinBorder : styles.heroLossBorder]}
+      <View
+        style={[
+          styles.heroCard,
+          won ? styles.heroWinBorder : styles.heroLossBorder,
+          { backgroundColor: won ? '#1A1408' : '#10141F' },
+        ]}
       >
-        <LinearGradient
-          colors={won ? ['#FBBF24', '#F59E0B', '#D97706'] : ['#64748B', '#475569']}
-          style={styles.heroRibbon}
+        <View
+          style={[
+            styles.heroRibbon,
+            { backgroundColor: won ? '#F59E0B' : '#475569' },
+          ]}
         >
           <MaterialCommunityIcons
             name={won ? 'crown' : 'emoticon-sad-outline'}
@@ -284,7 +287,7 @@ function PersonalHero({ mine }) {
           <Text style={[styles.heroRibbonText, !won && { color: '#F8FAFC' }]}>
             {won ? 'YOU WON' : 'YOU LOST'}
           </Text>
-        </LinearGradient>
+        </View>
         <View style={[styles.heroTrophy, !won && styles.heroTrophyLoss]}>
           <MaterialCommunityIcons
             name={won ? 'trophy' : 'emoticon-cry-outline'}
@@ -308,7 +311,7 @@ function PersonalHero({ mine }) {
             ₹{Number(mine.prize || 0).toLocaleString('en-IN')}
           </Text>
         </View>
-      </LinearGradient>
+      </View>
     </Animated.View>
   );
 }

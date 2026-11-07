@@ -6,18 +6,12 @@
     "orientation": "portrait",
     "icon": "./assets/logo/WAREZONE_LOGO.png",
     "userInterfaceStyle": "dark",
-    "jsEngine": "hermes",
     "extra": {
       "eas": {
         "projectId": "66dfc3ce-3f0d-4479-bc3b-fa323a96b07d"
       },
       "appName": "WAREZONE",
       "paymentEnabled": false
-    },
-    "splash": {
-      "image": "./assets/logo/WAREZONE_LOGO.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#0a0e1a"
     },
     "ios": {
       "supportsTablet": true,
@@ -49,14 +43,6 @@
       "startUrl": "/login",
       "bundler": "metro",
       "output": "single"
-    },
-    "androidStatusBar": {
-      "backgroundColor": "#0a0e1a",
-      "barStyle": "light-content",
-      "translucent": false
-    },
-    "androidNavigationBar": {
-      "backgroundColor": "#0a0e1a"
     },
     "plugins": [
       [
@@ -93,7 +79,7 @@
         {
           "android": {
             "newArchEnabled": true,
-            "usesCleartextTraffic": true,
+            "usesCleartextTraffic": false,
             "useLegacyPackaging": true,
             "enableBundleCompression": true,
             "enableMinifyInReleaseBuilds": true,
@@ -112,12 +98,6 @@
       "@react-native-community/datetimepicker"
     ],
     "scheme": "warezone",
-    "notification": {
-      "icon": "./assets/logo/WAREZONE_LOGO.png",
-      "color": "#22C55E",
-      "androidMode": "default",
-      "androidCollapsedTitle": "WAREZONE"
-    },
     "owner": "warzonesknadim"
   }
 }

@@ -377,8 +377,10 @@ export default function CustomMatchTeamRegisterScreen({ navigation, route }) {
       {step === 'confirm' && (
         <View style={styles.flex}>
           <ScrollView
+            style={styles.flex}
             contentContainerStyle={styles.confirmScroll}
             keyboardShouldPersistTaps="handled"
+            nestedScrollEnabled
             refreshControl={refreshControl}
           >
             <BalanceBlock />
@@ -491,8 +493,10 @@ export default function CustomMatchTeamRegisterScreen({ navigation, route }) {
       {step === 'details' && (
         <View style={styles.flex}>
           <ScrollView
+            style={styles.flex}
             contentContainerStyle={styles.confirmScroll}
             keyboardShouldPersistTaps="handled"
+            nestedScrollEnabled
             refreshControl={refreshControl}
           >
             <BalanceBlock />
@@ -547,7 +551,7 @@ export default function CustomMatchTeamRegisterScreen({ navigation, route }) {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  confirmScroll: { padding: 16, paddingBottom: 24 },
+  confirmScroll: { padding: 16, paddingBottom: 48, flexGrow: 1 },
   balanceBlock: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 16 },
   balanceCopy: { flex: 1, gap: 4 },
   balanceLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },

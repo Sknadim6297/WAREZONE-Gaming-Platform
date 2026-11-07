@@ -4,6 +4,7 @@ const PaymentOrder = require('../models/PaymentOrder');
 const PaymentLog = require('../models/PaymentLog');
 const { notifyWalletCredited } = require('./tournamentPushEvents');
 const { buildEventKey } = require('./notificationService');
+const { assertTransactionsForRealMoney, TRANSACTIONS_REQUIRED_CODE } = require('./mongoTxn');
 
 /**
  * Idempotent wallet credit after verified ZapUPI SUCCESS.
@@ -15,8 +16,18 @@ const { buildEventKey } = require('./notificationService');
  * 4) Mark PaymentOrder.walletCredited
  *
  * Never set walletCredited before the balance is applied.
+ * Real-money mode fails closed without Mongo multi-doc transactions.
  */
 async function creditWalletForPaymentOrder(paymentOrder, { source = 'api', txnId, utr } = {}) {
+  try {
+    await assertTransactionsForRealMoney();
+  } catch (err) {
+    if (err.code === TRANSACTIONS_REQUIRED_CODE) {
+      return { credited: false, reason: TRANSACTIONS_REQUIRED_CODE, error: err.message };
+    }
+    throw err;
+  }
+
   if (!paymentOrder) {
     return { credited: false, reason: 'ORDER_NOT_FOUND' };
   }

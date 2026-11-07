@@ -9,13 +9,18 @@ const adminReset = require('../services/adminPasswordReset');
 const otpDelivery = require('../services/otpDelivery');
 const { verifyGoogleIdToken, isGoogleAuthConfigured } = require('../services/googleAuth');
 const { getUniqueReferralCode, ensureUserReferralCode } = require('../utils/referral');
+const {
+  authLoginLimiter,
+  authRegisterLimiter,
+  authOtpLimiter,
+} = require('../middleware/rateLimit');
 const router = express.Router();
 
 const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key';
 const REFERRAL_BONUS = 25;
 
 // Register
-router.post('/register', async (req, res) => {
+router.post('/register', authRegisterLimiter, async (req, res) => {
   try {
     const {
       username,
@@ -192,7 +197,7 @@ router.post('/register', async (req, res) => {
 });
 
 // Login — email, username, or phone
-router.post('/login', async (req, res) => {
+router.post('/login', authLoginLimiter, async (req, res) => {
   try {
     const { email, password, identifier } = req.body;
     const loginId = String(identifier || email || '').trim();
@@ -242,7 +247,10 @@ router.post('/login', async (req, res) => {
 
     // Check user status
     if (user.status === 'banned') {
-      return res.status(403).json({ error: `Account banned: ${user.banReason}` });
+      const reason = String(user.banReason || '').trim();
+      return res.status(403).json({
+        error: reason ? `Account banned: ${reason}` : 'Account banned',
+      });
     }
 
     if (user.status === 'suspended') {
@@ -289,7 +297,7 @@ router.post('/login', async (req, res) => {
 });
 
 // Admin panel login — same credentials, admin role required
-router.post('/admin-login', async (req, res) => {
+router.post('/admin-login', authLoginLimiter, async (req, res) => {
   try {
     const { email, password } = req.body;
     if (!email || !password) {
@@ -407,7 +415,10 @@ router.post('/google', async (req, res) => {
         return res.status(403).json({ error: 'Admins must use email/password login' });
       }
       if (user.status === 'banned') {
-        return res.status(403).json({ error: `Account banned: ${user.banReason}` });
+        const reason = String(user.banReason || '').trim();
+        return res.status(403).json({
+          error: reason ? `Account banned: ${reason}` : 'Account banned',
+        });
       }
       if (user.status === 'suspended') {
         return res.status(403).json({ error: 'Account suspended' });
@@ -483,7 +494,7 @@ router.post('/google', async (req, res) => {
 });
 
 // Forgot password — all users: OTP via WhatsApp / SMS / email
-router.post('/forgot-password', async (req, res) => {
+router.post('/forgot-password', authOtpLimiter, async (req, res) => {
   try {
     const identifier = String(req.body?.identifier || req.body?.email || req.body?.phone || '')
       .trim()
@@ -712,9 +723,9 @@ async function completePasswordReset(req, res) {
   }
 }
 
-router.post('/verify-otp', verifyResetOtp);
-router.post('/admin/verify-otp', verifyResetOtp);
-router.post('/reset-password', completePasswordReset);
-router.post('/admin/reset-password', completePasswordReset);
+router.post('/verify-otp', authOtpLimiter, verifyResetOtp);
+router.post('/admin/verify-otp', authOtpLimiter, verifyResetOtp);
+router.post('/reset-password', authOtpLimiter, completePasswordReset);
+router.post('/admin/reset-password', authOtpLimiter, completePasswordReset);
 
 module.exports = router;

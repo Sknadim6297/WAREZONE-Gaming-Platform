@@ -27,6 +27,19 @@ function isPaymentEnabled() {
   return truthy(raw);
 }
 
+/**
+ * Free/demo wallet credits (POST /wallet/topup without ZapUPI).
+ * Allowed only when payments are OFF and either:
+ *  - NODE_ENV is not production, OR
+ *  - ALLOW_DEMO_WALLET_CREDIT=true is explicitly set (isolated staging).
+ */
+function allowDemoWalletCredit() {
+  if (isPaymentEnabled()) return false;
+  if (truthy(process.env.ALLOW_DEMO_WALLET_CREDIT)) return true;
+  const env = String(process.env.NODE_ENV || '').trim().toLowerCase();
+  return env !== 'production';
+}
+
 function assertPaymentsEnabled() {
   if (!isPaymentEnabled()) {
     const err = new Error(PAYMENT_DISABLED_MESSAGE);
@@ -51,6 +64,7 @@ function requirePaymentsEnabled(req, res, next) {
 
 module.exports = {
   isPaymentEnabled,
+  allowDemoWalletCredit,
   assertPaymentsEnabled,
   requirePaymentsEnabled,
   PAYMENT_DISABLED_MESSAGE,

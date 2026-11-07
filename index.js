@@ -1,6 +1,7 @@
 import './utils/silenceExpoGoLogs';
 import 'react-native-gesture-handler';
 import 'react-native-reanimated';
+import 'react-native-screens';
 import Constants from 'expo-constants';
 import * as SplashScreen from 'expo-splash-screen';
 import * as SystemUI from 'expo-system-ui';

@@ -1,7 +1,9 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key';
+function getJwtSecret() {
+  return process.env.JWT_SECRET || 'your-secret-key';
+}
 
 const authMiddleware = async (req, res, next) => {
   try {
@@ -9,6 +11,17 @@ const authMiddleware = async (req, res, next) => {
 
     if (!token) {
       return res.status(401).json({ error: 'No token provided' });
+    }
+
+    const JWT_SECRET = getJwtSecret();
+    if (
+      process.env.NODE_ENV === 'production' &&
+      (!process.env.JWT_SECRET ||
+        process.env.JWT_SECRET === 'your-secret-key' ||
+        process.env.JWT_SECRET === 'your_super_secret_jwt_key_change_this')
+    ) {
+      console.error('[auth] Refusing tokens: JWT_SECRET is missing or insecure in production');
+      return res.status(500).json({ error: 'Server auth misconfigured' });
     }
 
     const decoded = jwt.verify(token, JWT_SECRET);
@@ -35,4 +48,24 @@ const authMiddleware = async (req, res, next) => {
   }
 };
 
-module.exports = { authMiddleware, verifyToken: authMiddleware };
+/** Express middleware — requires authenticated admin role. */
+const requireAdmin = async (req, res, next) => {
+  try {
+    if (!req.userId) {
+      return res.status(401).json({ error: 'No token provided' });
+    }
+    if (req.role === 'admin') {
+      return next();
+    }
+    const user = req.user || (await User.findById(req.userId).select('role'));
+    if (!user || user.role !== 'admin') {
+      return res.status(403).json({ error: 'Admin access required' });
+    }
+    req.role = 'admin';
+    return next();
+  } catch (error) {
+    return res.status(403).json({ error: 'Admin access required' });
+  }
+};
+
+module.exports = { authMiddleware, verifyToken: authMiddleware, requireAdmin };

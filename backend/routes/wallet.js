@@ -1,7 +1,6 @@
 const express = require('express');
 const User = require('../models/User');
 const WalletTransaction = require('../models/WalletTransaction');
-const CoinPack = require('../models/CoinPack');
 const { authMiddleware } = require('../middleware/auth');
 const {
   notifyWalletCredited,
@@ -10,9 +9,14 @@ const {
 const { buildEventKey } = require('../services/notificationService');
 const {
   isPaymentEnabled,
+  allowDemoWalletCredit,
   PAYMENT_DISABLED_MESSAGE,
   WITHDRAW_DISABLED_MESSAGE,
 } = require('../config/payments');
+const {
+  assertTransactionsForRealMoney,
+  TRANSACTIONS_REQUIRED_CODE,
+} = require('../services/mongoTxn');
 const router = express.Router();
 
 // Get wallet balance
@@ -48,13 +52,20 @@ router.get('/balance', authMiddleware, async (req, res) => {
 // Top up wallet (testing / demo path — used when ZapUPI gateway is not live)
 router.post('/topup', authMiddleware, async (req, res) => {
   try {
-    // Testing (PAYMENT_ENABLED=false): always credit dummy coins. ZapUPI is paused.
-    const { getZapUpiConfig } = require('../config/zapupi');
-    if (isPaymentEnabled() && getZapUpiConfig().ready) {
+    // Live payments: never free-credit. Demo top-up only when payments are off and env allows.
+    if (isPaymentEnabled()) {
       return res.status(403).json({
         success: false,
         code: 'USE_ZAPUPI',
         message: 'Please complete payment via ZapUPI. Direct top-up is disabled.',
+      });
+    }
+    if (!allowDemoWalletCredit()) {
+      return res.status(403).json({
+        success: false,
+        code: 'DEMO_TOPUP_DISABLED',
+        message:
+          'Demo wallet credits are disabled in this environment. Set ALLOW_DEMO_WALLET_CREDIT=true for isolated testing only, or enable ZapUPI.',
       });
     }
 
@@ -133,6 +144,19 @@ router.post('/withdraw', authMiddleware, async (req, res) => {
       });
     }
 
+    try {
+      await assertTransactionsForRealMoney();
+    } catch (txnErr) {
+      if (txnErr.code === TRANSACTIONS_REQUIRED_CODE) {
+        return res.status(503).json({
+          success: false,
+          code: TRANSACTIONS_REQUIRED_CODE,
+          message: txnErr.message,
+        });
+      }
+      throw txnErr;
+    }
+
     const { amount, bankDetails } = req.body;
 
     // Validate amount
@@ -202,7 +226,7 @@ router.post('/withdraw', authMiddleware, async (req, res) => {
   }
 });
 
-// Buy coin pack (admin-configured)
+// Buy coin pack — never credit without a verified payment gateway order.
 router.post('/buy-pack', authMiddleware, async (req, res) => {
   try {
     if (!isPaymentEnabled()) {
@@ -213,55 +237,13 @@ router.post('/buy-pack', authMiddleware, async (req, res) => {
       });
     }
 
-    const { packId } = req.body;
-    if (!packId) {
-      return res.status(400).json({ success: false, message: 'Pack ID required' });
-    }
-
-    const pack = await CoinPack.findOne({ _id: packId, isActive: true });
-    if (!pack) {
-      return res.status(404).json({ success: false, message: 'Coin pack not available' });
-    }
-
-    const user = await User.findById(req.userId);
-    if (!user) {
-      return res.status(401).json({
-        success: false,
-        message: 'Session expired — please log in again',
-        code: 'USER_NOT_FOUND',
-      });
-    }
-
-    const coinsAdded = pack.coins + (pack.bonusCoins || 0);
-
-    const transaction = new WalletTransaction({
-      userId: req.userId,
-      type: 'deposit',
-      amount: pack.priceInr,
-      paymentMethod: 'coin_pack',
-      transactionId: `PACK-${Date.now()}`,
-      description: `Purchased ${pack.label} (+${coinsAdded} coins)`,
-      status: 'completed',
-    });
-    await transaction.save();
-
-    user.wallet.balance += coinsAdded;
-    user.wallet.totalDeposited += pack.priceInr;
-    await user.save();
-
-    await notifyWalletCredited(req.userId, coinsAdded, {
-      eventKey: buildEventKey(['wallet_pack', transaction._id]),
-      description: `₹${coinsAdded} has been credited to your wallet.`,
-    }).catch(() => {});
-
-    res.json({
-      success: true,
-      message: 'Coins purchased successfully',
-      coinsAdded,
-      balance: user.wallet.balance,
-      bonusBalance: user.wallet.bonusBalance,
-      totalBalance: user.wallet.balance + user.wallet.bonusBalance,
-      totalDeposited: user.wallet.totalDeposited,
+    // Previously this endpoint credited packs with no payment proof (critical).
+    // Pack purchases must go through ZapUPI create-order / webhook settlement.
+    return res.status(403).json({
+      success: false,
+      code: 'USE_ZAPUPI',
+      message:
+        'Coin packs require ZapUPI payment. Create a wallet top-up / pack order via the payment gateway — unpaid credits are not allowed.',
     });
   } catch (error) {
     console.error('Buy pack error:', error);

@@ -1,11 +1,14 @@
-import React, { useContext, useEffect, useMemo } from 'react';
-import { InteractionManager, LogBox, View, StyleSheet, StatusBar, Platform } from 'react-native';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
+import { LogBox, View, StyleSheet, StatusBar, Platform } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import * as SplashScreen from 'expo-splash-screen';
+import Constants from 'expo-constants';
 import { enableScreens } from 'react-native-screens';
 
-// react-native-screens often blanks stack cards on web — disable native screens there.
-if (Platform.OS === 'web') {
+// Web blanks stack cards with native screens. Expo Go can also miss RNSScreen* fabric
+// registrations after major SDK bumps — fall back to JS screens there.
+const isExpoGo = Constants.appOwnership === 'expo';
+if (Platform.OS === 'web' || isExpoGo) {
   enableScreens(false);
 }
 
@@ -17,7 +20,7 @@ LogBox.ignoreLogs([
   'cannot be used in Expo Go',
   'expo-notifications',
 ]);
-import { NavigationContainer } from '@react-navigation/native';
+import { NavigationContainer, useIsFocused } from '@react-navigation/native';
 import { createStackNavigator } from '@react-navigation/stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import CustomTabBar from './components/navigation/CustomTabBar';
@@ -58,6 +61,21 @@ const IS_WEB = Platform.OS === 'web';
 /** Defer screen module evaluation until first navigation (faster cold start). */
 const screen = (loader) => ({ getComponent: loader });
 
+/**
+ * On web (native screens disabled), inactive bottom-tabs can remain painted.
+ * Unmount unfocused tab bodies so only the active tab is visible.
+ */
+function withWebTabFocusGate(Component) {
+  if (!IS_WEB) return Component;
+  function Gated(props) {
+    const focused = useIsFocused();
+    if (!focused) return null;
+    return <Component {...props} />;
+  }
+  Gated.displayName = `WebTabGate(${Component.displayName || Component.name || 'Screen'})`;
+  return Gated;
+}
+
 function MainTabNavigator() {
   return (
     <Tab.Navigator
@@ -67,12 +85,13 @@ function MainTabNavigator() {
         headerShown: false,
         lazy: true,
         freezeOnBlur: !IS_WEB,
+        sceneStyle: { flex: 1, backgroundColor: WELCOME_BG },
       }}
     >
-      <Tab.Screen name="EarnTab" component={ShareAppScreen} />
-      <Tab.Screen name="LeaderboardTab" component={LeaderboardScreen} />
-      <Tab.Screen name="HomeTab" component={HomeScreen} />
-      <Tab.Screen name="MenuTab" component={AccountScreen} />
+      <Tab.Screen name="EarnTab" component={withWebTabFocusGate(ShareAppScreen)} />
+      <Tab.Screen name="LeaderboardTab" component={withWebTabFocusGate(LeaderboardScreen)} />
+      <Tab.Screen name="HomeTab" component={withWebTabFocusGate(HomeScreen)} />
+      <Tab.Screen name="MenuTab" component={withWebTabFocusGate(AccountScreen)} />
     </Tab.Navigator>
   );
 }
@@ -87,6 +106,14 @@ export default function App() {
     Saira_600SemiBold,
     Saira_700Bold,
   });
+  // Web / flaky CDN: never block the whole app on font fetch forever.
+  const [fontsTimedOut, setFontsTimedOut] = useState(false);
+  useEffect(() => {
+    if (fontsLoaded) return undefined;
+    const t = setTimeout(() => setFontsTimedOut(true), 4000);
+    return () => clearTimeout(t);
+  }, [fontsLoaded]);
+  const fontsReady = fontsLoaded || fontsTimedOut;
 
   useEffect(() => {
     if (fontsLoaded) {
@@ -95,21 +122,31 @@ export default function App() {
   }, [fontsLoaded]);
 
   useEffect(() => {
-    if (!fontsLoaded) return undefined;
+    if (!fontsReady) return undefined;
 
-    const task = InteractionManager.runAfterInteractions(() => {
+    // SDK 58 / RN 0.88 removed InteractionManager — defer with requestIdleCallback.
+    const schedule =
+      typeof globalThis.requestIdleCallback === 'function'
+        ? globalThis.requestIdleCallback
+        : (cb) => setTimeout(cb, 0);
+    const cancel =
+      typeof globalThis.cancelIdleCallback === 'function'
+        ? globalThis.cancelIdleCallback
+        : clearTimeout;
+
+    const handle = schedule(() => {
       SplashScreen.hideAsync().catch(() => {});
     });
 
-    return () => task.cancel();
-  }, [fontsLoaded]);
+    return () => cancel(handle);
+  }, [fontsReady]);
 
   return (
     <SafeAreaProvider style={styles.root}>
       <GestureHandlerRootView style={styles.root}>
         <StatusBar barStyle="light-content" backgroundColor={WELCOME_BG} translucent={false} />
         <View style={[styles.root, IS_WEB && styles.webShell]}>
-          {!fontsLoaded ? (
+          {!fontsReady ? (
             <AppLoadingScreen />
           ) : (
             <AuthProvider>

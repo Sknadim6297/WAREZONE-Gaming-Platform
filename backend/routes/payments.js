@@ -7,6 +7,10 @@ const TeamMember = require('../models/TeamMember');
 const PaymentOrder = require('../models/PaymentOrder');
 const PaymentLog = require('../models/PaymentLog');
 const { authMiddleware } = require('../middleware/auth');
+const {
+  paymentCreateLimiter,
+  paymentWebhookLimiter,
+} = require('../middleware/rateLimit');
 const { getZapUpiConfig, assertZapUpiReady, assertValidTopupAmount } = require('../config/zapupi');
 const {
   isPaymentEnabled,
@@ -151,6 +155,7 @@ function buildStatusPayload(paymentOrder, extra = {}) {
 async function verifyAndSettle(paymentOrder, { source, webhookPayload } = {}) {
   let remote = null;
   let statusApiUnavailable = false;
+  const paymentsOn = isPaymentEnabled();
 
   try {
     remote = await zapupi.getOrderStatus(paymentOrder.orderId);
@@ -159,19 +164,39 @@ async function verifyAndSettle(paymentOrder, { source, webhookPayload } = {}) {
     }
   } catch (apiErr) {
     statusApiUnavailable = true;
-    console.warn('[payments] order-status failed, will try webhook fallback:', apiErr.message);
+    console.warn('[payments] order-status failed:', apiErr.message);
   }
 
-  // ZapUPI test/sandbox often returns "Order not found" even after a Success webhook.
-  // Fall back to the webhook body we already stored / just received.
+  // ZapUPI does not document signed webhooks. Treat webhook bodies as untrusted
+  // notifications only. Real-money settlement requires authenticated order-status.
+  // Demo/sandbox (PAYMENT_ENABLED=false) may still use stored webhook payload for
+  // local plumbing tests when status API returns "Order not found".
   if (statusApiUnavailable || !remote?.status) {
+    if (paymentsOn) {
+      paymentOrder.lastStatusPayload = remote?.raw || paymentOrder.lastStatusPayload;
+      paymentOrder.lastVerifiedAt = new Date();
+      await paymentOrder.save();
+      await writeLog({
+        orderId: paymentOrder.orderId,
+        paymentOrderId: paymentOrder._id,
+        userId: paymentOrder.userId,
+        event: 'STATUS_API_REQUIRED',
+        source,
+        success: false,
+        message: 'Webhook ignored for settlement; authenticated order-status required',
+        errorCode: 'STATUS_API_REQUIRED',
+        requestPayload: webhookPayload ? { order_id: webhookPayload.order_id || webhookPayload.orderId } : undefined,
+      });
+      return { localStatus: 'PENDING', remote, statusApiUnavailable: true, webhookIgnored: true };
+    }
+
     const wh =
       webhookPayload ||
       paymentOrder.lastWebhookPayload ||
       null;
     const fromWh = zapupi.remoteFromWebhookPayload(wh, paymentOrder.orderId);
     if (fromWh && zapupi.isSuccessStatus(fromWh.status)) {
-      console.log('[payments] settling via webhook fallback', {
+      console.log('[payments] demo webhook fallback (payments disabled)', {
         orderId: paymentOrder.orderId,
         source,
         reason: remote?.message || 'status_unavailable',
@@ -968,13 +993,21 @@ async function handleCancel(req, res) {
 }
 
 /**
- * ZapUPI webhook. Always 200 + {status:'ok'}. Prefer Order Status API confirmation,
- * but fall back to this payload when status API returns "Order not found" (test/sandbox).
+ * ZapUPI webhook. Always 200 + {status:'ok'}.
+ * Provider docs do not define a signed webhook — treat body as an untrusted nudge,
+ * persist it for audit, then independently verify via authenticated order-status
+ * before any wallet credit (see verifyAndSettle).
  */
-router.post('/zapupi/webhook', async (req, res) => {
+router.post('/zapupi/webhook', paymentWebhookLimiter, async (req, res) => {
   const ack = () => res.status(200).json({ status: 'ok' });
   try {
     const payload = req.body && typeof req.body === 'object' ? req.body : {};
+    // Never log secrets; strip accidental key fields from audit payload.
+    const safePayload = { ...payload };
+    delete safePayload.zap_key;
+    delete safePayload.zapKey;
+    delete safePayload.secret_key;
+    delete safePayload.token_key;
     const orderId = payload.order_id || payload.orderId;
     const txnId = payload.txn_id || payload.txnId;
     const utr = payload.utr;
@@ -984,8 +1017,9 @@ router.post('/zapupi/webhook', async (req, res) => {
       orderId,
       event: 'WEBHOOK_RECEIVED',
       source: 'webhook',
-      requestPayload: payload,
+      requestPayload: safePayload,
       success: true,
+      message: 'Untrusted notification — settlement requires order-status API',
     });
 
     if (!orderId) return ack();
@@ -1059,8 +1093,20 @@ router.post('/zapupi/webhook', async (req, res) => {
   }
 });
 
-router.post('/zapupi/create-qr', authMiddleware, requirePaymentsEnabled, handleCreateWalletOrder);
-router.post('/zapupi/create-order', authMiddleware, requirePaymentsEnabled, handleCreateTournamentOrder);
+router.post(
+  '/zapupi/create-qr',
+  authMiddleware,
+  paymentCreateLimiter,
+  requirePaymentsEnabled,
+  handleCreateWalletOrder
+);
+router.post(
+  '/zapupi/create-order',
+  authMiddleware,
+  paymentCreateLimiter,
+  requirePaymentsEnabled,
+  handleCreateTournamentOrder
+);
 router.get('/zapupi/status/:orderId', authMiddleware, requirePaymentsEnabled, handleStatus);
 router.post('/zapupi/cancel/:orderId', authMiddleware, handleCancel);
 

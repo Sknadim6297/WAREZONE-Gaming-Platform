@@ -181,27 +181,25 @@ export default function TournamentDetailsScreen({ navigation, route }) {
         return;
       }
 
+      // Pass only serializable primitives — full `tournament` objects become
+      // `[object Object]` in the web URL via React Navigation linking.
+      const entryCharge = {
+        feePerPlayer: eligibility?.feePerPlayer ?? tournament?.feePerPlayer,
+        playersCharged: eligibility?.playersCharged ?? tournament?.playersCharged,
+        totalAmount: eligibility?.totalAmount ?? tournament?.totalAmount,
+      };
+
       if (isTeamFlow) {
         navigation.navigate('CustomMatchTeamRegister', {
           tournamentId,
-          tournament,
-          entryCharge: {
-            feePerPlayer: eligibility?.feePerPlayer ?? tournament?.feePerPlayer,
-            playersCharged: eligibility?.playersCharged ?? tournament?.playersCharged,
-            totalAmount: eligibility?.totalAmount ?? tournament?.totalAmount,
-          },
+          entryCharge,
         });
         return;
       }
 
       navigation.navigate('TournamentSlotBooking', {
         tournamentId,
-        tournament,
-        entryCharge: {
-          feePerPlayer: eligibility?.feePerPlayer ?? tournament?.feePerPlayer,
-          playersCharged: eligibility?.playersCharged ?? tournament?.playersCharged,
-          totalAmount: eligibility?.totalAmount ?? tournament?.totalAmount,
-        },
+        entryCharge,
       });
     } catch (e) {
       const msg = e.message || 'Could not verify wallet';

@@ -35,12 +35,6 @@ if (apiUrl && usesHttp) {
 
 module.exports = ({ config }) => ({
   ...config,
-  splash: {
-    ...(config.splash || {}),
-    image: './assets/logo/WAREZONE_LOGO.png',
-    resizeMode: 'contain',
-    backgroundColor: splashBg,
-  },
   web: {
     ...(config.web || {}),
     backgroundColor: splashBg,
@@ -55,16 +49,6 @@ module.exports = ({ config }) => ({
     startUrl: '/login',
     bundler: 'metro',
     output: 'single',
-  },
-  androidStatusBar: {
-    ...(config.androidStatusBar || {}),
-    backgroundColor: splashBg,
-    barStyle: 'light-content',
-    translucent: false,
-  },
-  androidNavigationBar: {
-    ...(config.androidNavigationBar || {}),
-    backgroundColor: splashBg,
   },
   android: {
     ...(config.android || {}),
@@ -100,6 +84,14 @@ module.exports = ({ config }) => ({
   plugins: [
     './plugins/withArm64CompressedApk',
     'expo-web-browser',
+    'expo-status-bar',
+    [
+      'expo-navigation-bar',
+      {
+        enforceContrast: true,
+        style: 'light',
+      },
+    ],
     ...(config.plugins || []),
     [
       'expo-splash-screen',
@@ -114,7 +106,7 @@ module.exports = ({ config }) => ({
       'expo-build-properties',
       {
         android: {
-          // Reanimated 4 (SDK 54) requires New Architecture
+          // Reanimated 4 requires New Architecture
           newArchEnabled: true,
           usesCleartextTraffic: usesHttp,
           // Compress native .so libs in APK (largest practical size win for sideload APKs)

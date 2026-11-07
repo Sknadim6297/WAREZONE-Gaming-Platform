@@ -33,8 +33,6 @@ const walletTransactionSchema = new mongoose.Schema({
   paymentMethod: String,
   transactionId: {
     type: String,
-    index: true,
-    sparse: true,
   },
   tournamentId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -90,9 +88,13 @@ const walletTransactionSchema = new mongoose.Schema({
   },
 });
 
+// Unique when present. Avoid mixing sparse + partialFilterExpression (invalid on MongoDB 9+).
 walletTransactionSchema.index(
   { transactionId: 1 },
-  { unique: true, sparse: true, partialFilterExpression: { transactionId: { $type: 'string' } } }
+  {
+    unique: true,
+    partialFilterExpression: { transactionId: { $type: 'string' } },
+  }
 );
 
 module.exports = mongoose.model('WalletTransaction', walletTransactionSchema);

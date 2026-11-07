@@ -1,0 +1,17 @@
+[
+    {
+        "path":  "/account",
+        "status":  "PASS",
+        "note":  "Profile shows Phase6 Customer"
+    },
+    {
+        "path":  "/account/edit",
+        "status":  "PASS",
+        "note":  "Edit + Change Password forms"
+    },
+    {
+        "path":  "/earn",
+        "status":  "PASS",
+        "note":  "Refer code SKP6CMD835"
+    }
+]

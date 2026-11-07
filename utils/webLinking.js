@@ -29,6 +29,18 @@ const LINKING_CONFIG = {
     EditProfile: 'account/edit',
     TournamentDetails: 'tournament/:tournamentId',
     TournamentResults: 'match-results/:tournamentId',
+    TournamentSlotBooking: {
+      path: 'join/:tournamentId',
+      parse: {
+        tournamentId: String,
+      },
+    },
+    CustomMatchTeamRegister: {
+      path: 'team-join/:tournamentId',
+      parse: {
+        tournamentId: String,
+      },
+    },
     Tournament: 'my-tournaments',
     ContactUs: 'contact',
     SupportTickets: 'support',
@@ -39,6 +51,20 @@ const LINKING_CONFIG = {
     ImportantUpdates: 'updates',
   },
 };
+
+/** Drop non-URL-safe params so objects never stringify as `[object Object]`. */
+function sanitizeParamsForPath(params) {
+  if (!params || typeof params !== 'object') return params;
+  const out = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (value == null) continue;
+    const t = typeof value;
+    if (t === 'string' || t === 'number' || t === 'boolean') {
+      out[key] = value;
+    }
+  }
+  return out;
+}
 
 function pathOnly(path) {
   return String(path || '')
@@ -65,7 +91,26 @@ function getPathFromState(state, options) {
   if (route?.name === 'Auth' && route?.params?.mode === 'register') {
     return '/register';
   }
-  return navGetPathFromState(state, options);
+  if (!state?.routes) {
+    return navGetPathFromState(state, options);
+  }
+  const sanitized = {
+    ...state,
+    routes: state.routes.map((r) => ({
+      ...r,
+      params: sanitizeParamsForPath(r.params),
+      state: r.state
+        ? {
+            ...r.state,
+            routes: (r.state.routes || []).map((child) => ({
+              ...child,
+              params: sanitizeParamsForPath(child.params),
+            })),
+          }
+        : r.state,
+    })),
+  };
+  return navGetPathFromState(sanitized, options);
 }
 
 export function createAppLinking() {

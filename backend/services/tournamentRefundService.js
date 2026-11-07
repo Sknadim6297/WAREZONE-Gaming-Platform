@@ -7,11 +7,14 @@ const TournamentRefund = require('../models/TournamentRefund');
 const { logAdminAction } = require('./adminAudit');
 const { notifyUser, buildEventKey, SCREENS } = require('./notificationService');
 const matchStructure = require('./matchStructure');
+const { assertTransactionsForRealMoney } = require('./mongoTxn');
 
 /**
  * Cancel tournament + idempotent entry-fee refunds for all paid participants.
  */
 async function cancelTournamentWithRefunds(tournamentId, adminId, reason = 'Cancelled by admin') {
+  await assertTransactionsForRealMoney();
+
   const tournament = await Tournament.findById(tournamentId);
   if (!tournament) {
     const err = new Error('Tournament not found');

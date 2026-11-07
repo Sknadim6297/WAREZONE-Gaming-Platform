@@ -339,9 +339,16 @@ async function getJoinStats(tournamentId, tournament) {
   };
 }
 
+/**
+ * Count units that need result rows (participants or teams).
+ * Do not use BR seat occupancy here — duo/squad book multiple seats per user.
+ */
 async function getJoinedCount(tournamentId, tournament) {
-  const stats = await getJoinStats(tournamentId, tournament);
-  return stats.joinedCount;
+  const structure = getMatchStructure(tournament);
+  if (structure.usesTeamRegistration) {
+    return getTeamCount(tournamentId);
+  }
+  return getParticipantCount(tournamentId);
 }
 
 async function getCapacity(tournament) {

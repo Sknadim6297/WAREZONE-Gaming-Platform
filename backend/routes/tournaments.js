@@ -29,6 +29,23 @@ const {
 } = require('../services/matchTypeService');
 const { buildPublicMatchFields } = require('../services/matchStructure');
 const { authMiddleware } = require('../middleware/auth');
+const {
+  tournamentJoinLimiter,
+  tournamentSlotLimiter,
+} = require('../middleware/rateLimit');
+const {
+  getEntryPaymentSplit,
+  resolveJoinCapacity,
+  joinSoloWithWallet,
+  debitWalletForEntry,
+  refundWalletForEntry,
+  claimSlotAtomic,
+  releaseSlotAtomic,
+} = require('../services/walletJoinService');
+const {
+  assertTransactionsForRealMoney,
+  TRANSACTIONS_REQUIRED_CODE,
+} = require('../services/mongoTxn');
 const router = express.Router();
 
 async function resolveMatchTypeFromBody(body = {}, { allowInactive = false } = {}) {
@@ -68,8 +85,6 @@ function resolveJoiningSlotsFromBody(body = {}) {
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
-const MAX_BONUS_ENTRY_PERCENT = 0.2;
-
 const DEFAULT_MATCH_RULES = [
   'Minimum level 40+ required to join.',
   'Room ID and password shared 8–10 minutes before match.',
@@ -98,20 +113,6 @@ function omitRoomSecrets(doc = {}) {
     hasRoomCredentials: !!(String(_roomId || '').trim() || String(_roomPassword || '').trim()),
   };
 }
-
-const getEntryPaymentSplit = (user, entryFee) => {
-  const fee = Number(entryFee) || 0;
-  const bonusBalance = Number(user?.wallet?.bonusBalance) || 0;
-  const maxBonusAllowed = Math.floor(fee * MAX_BONUS_ENTRY_PERCENT);
-  const bonusUsed = Math.min(bonusBalance, maxBonusAllowed);
-  const realMoneyRequired = Math.max(fee - bonusUsed, 0);
-
-  return {
-    bonusUsed,
-    realMoneyRequired,
-    maxBonusAllowed,
-  };
-};
 
 const normalizeStatus = (status) => {
   if (status === 'upcoming') return 'incoming';
@@ -207,7 +208,7 @@ async function getJoinEligibility(tournament, participantCount) {
   const status = lifecycle.getEffectiveStatus(tournament);
   const structure = lifecycle.getMatchStructure(tournament);
   const joined = participantCount ?? tournament.currentParticipants ?? 0;
-  const max = structure.totalSlots;
+  const max = resolveJoinCapacity(tournament);
 
   if (status === 'draft') {
     return { canJoin: false, reason: 'Tournament is not published yet' };
@@ -1811,137 +1812,37 @@ router.get('/:id/canJoin', authMiddleware, async (req, res) => {
 });
 
 // Join tournament
-router.post('/:id/join', authMiddleware, async (req, res) => {
+router.post('/:id/join', authMiddleware, tournamentJoinLimiter, async (req, res) => {
   try {
-    const user = await User.findById(req.userId);
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
-    }
-    const tournament = await Tournament.findById(req.params.id).populate('matchType');
-
-    if (!tournament) {
-      return res.status(404).json({ error: 'Tournament not found' });
-    }
-
-    if (lifecycle.isCustomMatch(tournament) || lifecycle.usesTeamRegistration(tournament)) {
-      return res.status(400).json({
-        error:
-          'This tournament requires team registration. Captain pays entry fee for every player on the roster.',
-        code: 'TEAM_REGISTRATION_REQUIRED',
-      });
-    }
-
-    // Prevent admins from joining tournaments as participants
-    if (user.role === 'admin') {
-      return res.status(403).json({ error: 'Admins cannot join tournaments as participants' });
-    }
-
-    // Check eligibility
-    if (user.status !== 'active') {
-      return res.status(403).json({ error: 'Account is not active' });
-    }
-
-    const charge = lifecycle.resolveEntryCharge(tournament);
-    const { bonusUsed, realMoneyRequired } = getEntryPaymentSplit(user, charge.totalAmount);
-
-    if (user.wallet.balance < realMoneyRequired) {
-      return res.status(400).json({ 
-        error: `Insufficient real balance! You need ₹${realMoneyRequired} real money and can use ₹${bonusUsed} bonus. Current real balance: ₹${user.wallet.balance}.`,
-        feePerPlayer: charge.feePerPlayer,
-        playersCharged: charge.playersCharged,
-        totalAmount: charge.totalAmount,
-      });
-    }
-
-    // Check if tournament is locked (room credentials shared)
-    if (tournament.locked || tournament.status === 'locked') {
-      return res.status(400).json({ 
-        error: 'Tournament will start soon! Registration is now closed. Better luck in the next tournament!' 
-      });
-    }
-
-    if (tournament.status === 'live') {
-      return res.status(400).json({ 
-        error: 'Tournament has already started! Registration is closed. Join the next tournament!' 
-      });
-    }
-
-    if (tournament.status === 'completed') {
-      return res.status(400).json({ 
-        error: 'This tournament has ended. Check out our upcoming tournaments!' 
-      });
-    }
-
-    if (tournament.status !== 'upcoming') {
-      return res.status(400).json({ 
-        error: 'Registration is currently closed for this tournament. Try another one!' 
-      });
-    }
-
-    // Check if already joined
-    const alreadyJoined = await TournamentParticipant.findOne({
+    const result = await joinSoloWithWallet({
       tournamentId: req.params.id,
       userId: req.userId,
     });
 
-    if (alreadyJoined) {
-      return res.status(400).json({ 
-        error: 'You have already joined this tournament! Good luck!' 
+    if (!result.ok) {
+      const status =
+        result.status ||
+        (result.code === TRANSACTIONS_REQUIRED_CODE ? 503 : 400);
+      return res.status(status).json({
+        error: result.error,
+        code: result.code,
+        feePerPlayer: result.feePerPlayer,
+        playersCharged: result.playersCharged,
+        totalAmount: result.totalAmount,
       });
     }
 
-    // Check spot availability
-    const participantCount = await TournamentParticipant.countDocuments({
-      tournamentId: req.params.id,
-    });
-
-    if (participantCount >= tournament.maxPlayers) {
-      return res.status(400).json({ 
-        error: 'Tournament is full! All slots are taken. Check out other available tournaments!' 
-      });
-    }
-
-    // Add participant
-    const participant = new TournamentParticipant({
-      tournamentId: req.params.id,
-      userId: req.userId,
-      status: 'joined',
-    });
-    await participant.save();
-
-    // Deduct entry fee with capped bonus usage (20% max from bonus)
-    user.wallet.balance -= realMoneyRequired;
-    user.wallet.bonusBalance = Math.max((user.wallet.bonusBalance || 0) - bonusUsed, 0);
-    user.wallet.bonusUsed = (user.wallet.bonusUsed || 0) + bonusUsed;
-    user.tournament.participatedCount += 1;
-    await user.save();
-
-    // Create transaction
-    const transaction = new WalletTransaction({
-      userId: req.userId,
-      type: 'tournament_entry',
-      amount: charge.totalAmount,
-      tournamentId: req.params.id,
-      description: `Entry fee for ${tournament.name} — ₹${charge.feePerPlayer}/player × ${charge.playersCharged} (bonus ₹${bonusUsed}, real ₹${realMoneyRequired})`,
-      status: 'completed',
-    });
-    await transaction.save();
-
-    await notifyTournamentJoined(req.userId, tournament).catch(() => {});
-
-    // Add to tournament registeredPlayers array (for backward compatibility)
-    tournament.registeredPlayers.push(req.userId);
-    await tournament.save();
+    await notifyTournamentJoined(req.userId, result.tournament).catch(() => {});
 
     res.json({
       message: 'Successfully joined tournament',
-      participant,
-      walletBalance: user.wallet.balance,
-      bonusUsed,
-      realMoneyUsed: realMoneyRequired,
-      feePerPlayer: charge.feePerPlayer,
-      playersCharged: charge.playersCharged,
-      totalAmount: charge.totalAmount,
+      participant: result.participant,
+      walletBalance: result.user.wallet.balance,
+      bonusUsed: result.split.bonusUsed,
+      realMoneyUsed: result.split.realMoneyRequired,
+      feePerPlayer: result.charge.feePerPlayer,
+      playersCharged: result.charge.playersCharged,
+      totalAmount: result.charge.totalAmount,
     });
   } catch (error) {
     console.error('Error joining tournament:', error);
@@ -2301,8 +2202,20 @@ function resolveBookSlotPlayers(body, nums) {
   return nums.map((n) => ({ slotNumber: n, gamingUsername, gamingUID }));
 }
 
-router.post('/:id/book-slot', authMiddleware, async (req, res) => {
+router.post('/:id/book-slot', authMiddleware, tournamentSlotLimiter, async (req, res) => {
   try {
+    try {
+      await assertTransactionsForRealMoney();
+    } catch (txnErr) {
+      if (txnErr.code === TRANSACTIONS_REQUIRED_CODE) {
+        return res.status(503).json({
+          error: txnErr.message,
+          code: TRANSACTIONS_REQUIRED_CODE,
+        });
+      }
+      throw txnErr;
+    }
+
     const { slotNumber, slotNumbers } = req.body;
 
     const user = await User.findById(req.userId);
@@ -2414,7 +2327,6 @@ router.post('/:id/book-slot', authMiddleware, async (req, res) => {
       });
     }
 
-    const targetSlots = [];
     for (const n of nums) {
       const slot = tournament.slots.find((s) => s.slotNumber === n);
       if (!slot) {
@@ -2426,7 +2338,6 @@ router.post('/:id/book-slot', authMiddleware, async (req, res) => {
           slotNumber: n,
         });
       }
-      targetSlots.push(slot);
     }
 
     const charge = lifecycle.resolveEntryCharge(tournament);
@@ -2466,44 +2377,86 @@ router.post('/:id/book-slot', authMiddleware, async (req, res) => {
     }
 
     const now = new Date();
-    for (let i = 0; i < targetSlots.length; i += 1) {
-      const slot = targetSlots[i];
+    const claimed = [];
+    for (let i = 0; i < nums.length; i += 1) {
+      const n = nums[i];
       const p = players[i];
-      slot.userId = req.userId;
-      slot.gamingUsername = p.gamingUsername;
-      slot.gamingUID = p.gamingUID;
-      slot.bookedAt = now;
-      slot.isBooked = true;
+      const updated = await claimSlotAtomic(req.params.id, n, {
+        userId: req.userId,
+        gamingUsername: p.gamingUsername,
+        gamingUID: p.gamingUID,
+      });
+      if (!updated) {
+        for (const released of claimed) {
+          await releaseSlotAtomic(req.params.id, released);
+        }
+        return res.status(400).json({
+          error: `Slot ${n} is already booked by another player`,
+          slotNumber: n,
+        });
+      }
+      claimed.push(n);
     }
 
-    user.wallet.balance -= realMoneyRequired;
-    user.wallet.bonusBalance = Math.max((user.wallet.bonusBalance || 0) - bonusUsed, 0);
-    user.wallet.bonusUsed = (user.wallet.bonusUsed || 0) + bonusUsed;
-
     const primarySlot = nums[0];
-    const transaction = new WalletTransaction({
-      userId: req.userId,
-      type: 'tournament_entry',
-      amount: charge.totalAmount,
-      tournamentId: req.params.id,
-      description: `Entry fee for ${tournament.name} - Slots ${nums.join(', ')} — ₹${charge.feePerPlayer}/player × ${charge.playersCharged} (bonus ₹${bonusUsed}, real ₹${realMoneyRequired})`,
-      status: 'completed',
-    });
+    let participant;
+    try {
+      participant = await TournamentParticipant.create({
+        tournamentId: req.params.id,
+        userId: req.userId,
+        slotNumber: primarySlot,
+        gamingUsername: gamingIdValue,
+        gamingUID: gamingUidValue,
+        status: 'joined',
+        joinedAt: now,
+      });
+    } catch (err) {
+      for (const released of claimed) {
+        await releaseSlotAtomic(req.params.id, released);
+      }
+      if (err && err.code === 11000) {
+        return res.status(400).json({ error: 'You have already joined this tournament' });
+      }
+      throw err;
+    }
 
-    await tournament.save();
-    await user.save();
-    await transaction.save();
+    const updatedUser = await debitWalletForEntry(req.userId, { realMoneyRequired, bonusUsed });
+    if (!updatedUser) {
+      await TournamentParticipant.deleteOne({ _id: participant._id });
+      for (const released of claimed) {
+        await releaseSlotAtomic(req.params.id, released);
+      }
+      return res.status(400).json({
+        success: false,
+        error: 'Insufficient balance',
+        message: `❌ Insufficient real balance. Required real money: ₹${realMoneyRequired}.`,
+        requiredAmount: charge.totalAmount,
+        currentBalance: user.wallet.balance,
+      });
+    }
 
-    const participant = new TournamentParticipant({
-      tournamentId: req.params.id,
-      userId: req.userId,
-      slotNumber: primarySlot,
-      gamingUsername: gamingIdValue,
-      gamingUID: gamingUidValue,
-      status: 'joined',
-      joinedAt: now,
+    try {
+      await WalletTransaction.create({
+        userId: req.userId,
+        type: 'tournament_entry',
+        amount: charge.totalAmount,
+        tournamentId: req.params.id,
+        description: `Entry fee for ${tournament.name} - Slots ${nums.join(', ')} — ₹${charge.feePerPlayer}/player × ${charge.playersCharged} (bonus ₹${bonusUsed}, real ₹${realMoneyRequired})`,
+        status: 'completed',
+      });
+    } catch (txnErr) {
+      await TournamentParticipant.deleteOne({ _id: participant._id });
+      for (const released of claimed) {
+        await releaseSlotAtomic(req.params.id, released);
+      }
+      await refundWalletForEntry(req.userId, { realMoneyRequired, bonusUsed });
+      throw txnErr;
+    }
+
+    await Tournament.findByIdAndUpdate(req.params.id, {
+      $addToSet: { registeredPlayers: req.userId },
+      $inc: { currentParticipants: 1 },
     });
-    await participant.save();
 
     await notifyTournamentJoined(req.userId, tournament).catch(() => {});
 
@@ -2521,7 +2474,7 @@ router.post('/:id/book-slot', authMiddleware, async (req, res) => {
         gamingUsername: gamingIdValue,
         entryFee: tournament.entryFee,
         tournamentName: tournament.name,
-        remainingBalance: user.wallet.balance,
+        remainingBalance: updatedUser.wallet.balance,
         bonusUsed,
         realMoneyUsed: realMoneyRequired,
       },
@@ -2533,7 +2486,7 @@ router.post('/:id/book-slot', authMiddleware, async (req, res) => {
 });
 
 // Confirm username mismatch and proceed with booking (multi-slot aware)
-router.post('/:id/confirm-slot-booking', authMiddleware, async (req, res) => {
+router.post('/:id/confirm-slot-booking', authMiddleware, tournamentSlotLimiter, async (req, res) => {
   try {
     const { slotNumber, slotNumbers } = req.body;
 
@@ -2593,12 +2546,10 @@ router.post('/:id/confirm-slot-booking', authMiddleware, async (req, res) => {
       return res.status(400).json({ error: 'You have already booked a slot in this tournament' });
     }
 
-    const targetSlots = [];
     for (const n of nums) {
       const slot = tournament.slots.find((s) => s.slotNumber === n);
       if (!slot) return res.status(404).json({ error: `Slot ${n} not found` });
       if (slot.isBooked) return res.status(400).json({ error: `Slot ${n} is already booked` });
-      targetSlots.push(slot);
     }
 
     const charge = lifecycle.resolveEntryCharge(tournament);
@@ -2609,43 +2560,76 @@ router.post('/:id/confirm-slot-booking', authMiddleware, async (req, res) => {
     }
 
     const now = new Date();
-    for (let i = 0; i < targetSlots.length; i += 1) {
-      const slot = targetSlots[i];
+    const claimed = [];
+    for (let i = 0; i < nums.length; i += 1) {
+      const n = nums[i];
       const p = players[i];
-      slot.userId = req.userId;
-      slot.gamingUsername = p.gamingUsername;
-      slot.gamingUID = p.gamingUID;
-      slot.bookedAt = now;
-      slot.isBooked = true;
+      const updated = await claimSlotAtomic(req.params.id, n, {
+        userId: req.userId,
+        gamingUsername: p.gamingUsername,
+        gamingUID: p.gamingUID,
+      });
+      if (!updated) {
+        for (const released of claimed) {
+          await releaseSlotAtomic(req.params.id, released);
+        }
+        return res.status(400).json({ error: `Slot ${n} is already booked` });
+      }
+      claimed.push(n);
     }
 
-    user.wallet.balance -= realMoneyRequired;
-    user.wallet.bonusBalance = Math.max((user.wallet.bonusBalance || 0) - bonusUsed, 0);
-    user.wallet.bonusUsed = (user.wallet.bonusUsed || 0) + bonusUsed;
+    let participant;
+    try {
+      participant = await TournamentParticipant.create({
+        tournamentId: req.params.id,
+        userId: req.userId,
+        slotNumber: nums[0],
+        gamingUsername: gamingIdValue,
+        gamingUID: gamingUidValue,
+        status: 'joined',
+        joinedAt: now,
+      });
+    } catch (err) {
+      for (const released of claimed) {
+        await releaseSlotAtomic(req.params.id, released);
+      }
+      if (err && err.code === 11000) {
+        return res.status(400).json({ error: 'You have already joined this tournament' });
+      }
+      throw err;
+    }
 
-    const transaction = new WalletTransaction({
-      userId: req.userId,
-      type: 'tournament_entry',
-      amount: charge.totalAmount,
-      tournamentId: req.params.id,
-      description: `Entry fee for ${tournament.name} - Slots ${nums.join(', ')} — ₹${charge.feePerPlayer}/player × ${charge.playersCharged} (bonus ₹${bonusUsed}, real ₹${realMoneyRequired})`,
-      status: 'completed',
+    const updatedUser = await debitWalletForEntry(req.userId, { realMoneyRequired, bonusUsed });
+    if (!updatedUser) {
+      await TournamentParticipant.deleteOne({ _id: participant._id });
+      for (const released of claimed) {
+        await releaseSlotAtomic(req.params.id, released);
+      }
+      return res.status(400).json({ error: 'Insufficient balance' });
+    }
+
+    try {
+      await WalletTransaction.create({
+        userId: req.userId,
+        type: 'tournament_entry',
+        amount: charge.totalAmount,
+        tournamentId: req.params.id,
+        description: `Entry fee for ${tournament.name} - Slots ${nums.join(', ')} — ₹${charge.feePerPlayer}/player × ${charge.playersCharged} (bonus ₹${bonusUsed}, real ₹${realMoneyRequired})`,
+        status: 'completed',
+      });
+    } catch (txnErr) {
+      await TournamentParticipant.deleteOne({ _id: participant._id });
+      for (const released of claimed) {
+        await releaseSlotAtomic(req.params.id, released);
+      }
+      await refundWalletForEntry(req.userId, { realMoneyRequired, bonusUsed });
+      throw txnErr;
+    }
+
+    await Tournament.findByIdAndUpdate(req.params.id, {
+      $addToSet: { registeredPlayers: req.userId },
+      $inc: { currentParticipants: 1 },
     });
-
-    await tournament.save();
-    await user.save();
-    await transaction.save();
-
-    const participant = new TournamentParticipant({
-      tournamentId: req.params.id,
-      userId: req.userId,
-      slotNumber: nums[0],
-      gamingUsername: gamingIdValue,
-      gamingUID: gamingUidValue,
-      status: 'joined',
-      joinedAt: now,
-    });
-    await participant.save();
 
     await notifyTournamentJoined(req.userId, tournament).catch(() => {});
 
@@ -2660,7 +2644,7 @@ router.post('/:id/confirm-slot-booking', authMiddleware, async (req, res) => {
         gamingUsername: gamingIdValue,
         entryFee: tournament.entryFee,
         tournamentName: tournament.name,
-        remainingBalance: user.wallet.balance,
+        remainingBalance: updatedUser.wallet.balance,
         bonusUsed,
         realMoneyUsed: realMoneyRequired,
       },

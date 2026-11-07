@@ -2,7 +2,7 @@ const express = require('express');
 const Game = require('../models/Game');
 const GameMode = require('../models/GameMode');
 const Tournament = require('../models/Tournament');
-const { authMiddleware } = require('../middleware/auth');
+const { authMiddleware, requireAdmin } = require('../middleware/auth');
 const { normalizeMediaUrl } = require('../utils/publicUrl');
 const { sortBySortOrder } = require('../utils/sortBySortOrder');
 const { resolveTournamentGameModeId } = require('../utils/gameModeMatching');
@@ -105,7 +105,7 @@ function parseStatus(value, fallback = 'active') {
 }
 
 // Get all games (Admin)
-router.get('/admin/all', authMiddleware, async (req, res) => {
+router.get('/admin/all', authMiddleware, requireAdmin, async (req, res) => {
   try {
     const games = await Game.find().lean();
     res.json(sortBySortOrder(games).map((g) => withNormalizedImage(g, req)));
@@ -115,7 +115,7 @@ router.get('/admin/all', authMiddleware, async (req, res) => {
 });
 
 // Create a new game (Admin)
-router.post('/admin/create', authMiddleware, async (req, res) => {
+router.post('/admin/create', authMiddleware, requireAdmin, async (req, res) => {
   try {
     const { name, image, rating, players, description, isPopular, sortOrder, status } = req.body;
 
@@ -145,7 +145,7 @@ router.post('/admin/create', authMiddleware, async (req, res) => {
 });
 
 // Update game (Admin)
-router.put('/admin/:id', authMiddleware, async (req, res) => {
+router.put('/admin/:id', authMiddleware, requireAdmin, async (req, res) => {
   try {
     const updates = { updatedAt: new Date() };
     const {
@@ -183,7 +183,7 @@ router.put('/admin/:id', authMiddleware, async (req, res) => {
 });
 
 // Delete game (Admin)
-router.delete('/admin/:id', authMiddleware, async (req, res) => {
+router.delete('/admin/:id', authMiddleware, requireAdmin, async (req, res) => {
   try {
     const game = await Game.findByIdAndDelete(req.params.id);
 
@@ -201,7 +201,7 @@ router.delete('/admin/:id', authMiddleware, async (req, res) => {
 });
 
 // All modes for a game (Admin, includes inactive)
-router.get('/admin/:gameId/modes', authMiddleware, async (req, res) => {
+router.get('/admin/:gameId/modes', authMiddleware, requireAdmin, async (req, res) => {
   try {
     const modes = await GameMode.find({ game: req.params.gameId }).lean();
     res.json(sortBySortOrder(modes).map((m) => withNormalizedImage(m, req)));
@@ -211,7 +211,7 @@ router.get('/admin/:gameId/modes', authMiddleware, async (req, res) => {
 });
 
 // Create game mode (Admin)
-router.post('/modes/admin/create', authMiddleware, async (req, res) => {
+router.post('/modes/admin/create', authMiddleware, requireAdmin, async (req, res) => {
   try {
     const { gameId, name, description, image, sortOrder, status } = req.body;
 
@@ -242,7 +242,7 @@ router.post('/modes/admin/create', authMiddleware, async (req, res) => {
 });
 
 // Update game mode (Admin)
-router.put('/modes/admin/:id', authMiddleware, async (req, res) => {
+router.put('/modes/admin/:id', authMiddleware, requireAdmin, async (req, res) => {
   try {
     const { name, description, image, status, sortOrder } = req.body;
     const updates = { updatedAt: new Date() };
@@ -265,7 +265,7 @@ router.put('/modes/admin/:id', authMiddleware, async (req, res) => {
 });
 
 // Delete game mode (Admin)
-router.delete('/modes/admin/:id', authMiddleware, async (req, res) => {
+router.delete('/modes/admin/:id', authMiddleware, requireAdmin, async (req, res) => {
   try {
     const mode = await GameMode.findByIdAndDelete(req.params.id);
 

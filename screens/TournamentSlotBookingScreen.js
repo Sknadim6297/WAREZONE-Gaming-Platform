@@ -9,6 +9,7 @@ import {
   TextInput,
   ActivityIndicator,
   ScrollView,
+  Platform,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
@@ -492,7 +493,7 @@ export default function TournamentSlotBookingScreen({ navigation, route }) {
       />
 
       {step === 'slots' && (
-        <>
+        <View style={styles.flex}>
           <View style={styles.selectBanner}>
             <Text style={styles.selectBannerText}>
               Select {slotsRequired} Match Position{slotsRequired > 1 ? 's' : ''} ({formatLabel})
@@ -505,25 +506,33 @@ export default function TournamentSlotBookingScreen({ navigation, route }) {
             <Text style={styles.colHeadText}>Slot</Text>
             <Text style={styles.colHeadText}>Player</Text>
           </View>
+          {/*
+            Root cause (web): FlatList had no flex:1 height bound + LIST_PERF
+            removeClippedSubviews=true, so after a selected-row style change the
+            virtualized window collapsed and remaining slots became inaccessible.
+          */}
           <FlatList
             {...LIST_PERF}
+            style={styles.slotListFlex}
             data={slots}
             keyExtractor={(item) => String(item.slotNumber)}
             contentContainerStyle={styles.slotList}
             renderItem={renderSlot}
             showsVerticalScrollIndicator={false}
+            extraData={selected}
+            removeClippedSubviews={Platform.OS === 'web' ? false : LIST_PERF.removeClippedSubviews}
           />
           <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 12) }]}>
             <TouchableOpacity style={styles.joinNowBtn} onPress={goConfirm} activeOpacity={0.88}>
               <Text style={styles.joinNowText}>Join Now</Text>
             </TouchableOpacity>
           </View>
-        </>
+        </View>
       )}
 
       {step === 'confirm' && (
         <View style={styles.flex}>
-          <ScrollView contentContainerStyle={styles.confirmScroll}>
+          <ScrollView style={styles.flex} contentContainerStyle={styles.confirmScroll} keyboardShouldPersistTaps="handled">
             <BalanceBlock />
             <View style={styles.positionCard}>
               <Text style={styles.positionTitle}>SELECTED POSITION</Text>
@@ -671,6 +680,7 @@ export default function TournamentSlotBookingScreen({ navigation, route }) {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  slotListFlex: { flex: 1 },
   selectBanner: {
     backgroundColor: PAGE.cyan,
     paddingVertical: 12,
@@ -685,7 +695,7 @@ const styles = StyleSheet.create({
     marginTop: 4,
     fontFamily: FONTS.medium,
     fontSize: 12,
-    color: PAGE.cyan,
+    color: 'rgba(255,255,255,0.92)',
   },
   colHead: {
     flexDirection: 'row',
@@ -698,7 +708,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: COLORS.white,
   },
-  slotList: { paddingHorizontal: 16, paddingBottom: 100 },
+  slotList: { paddingHorizontal: 16, paddingBottom: 24, flexGrow: 1 },
   slotRow: {
     flexDirection: 'row',
     alignItems: 'center',

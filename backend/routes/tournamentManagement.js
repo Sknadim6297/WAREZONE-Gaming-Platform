@@ -12,28 +12,27 @@ const CustomMatchResult = require('../models/CustomMatchResult');
 const WinnerPayout = require('../models/WinnerPayout');
 const WalletTransaction = require('../models/WalletTransaction');
 const { authMiddleware } = require('../middleware/auth');
+const { tournamentTeamLimiter } = require('../middleware/rateLimit');
 const lifecycle = require('../services/tournamentLifecycle');
 const winnerPayoutService = require('../services/winnerPayoutService');
 const brReward = require('../services/battleRoyaleRewardService');
+const {
+  getEntryPaymentSplit,
+  debitWalletForEntry,
+  refundWalletForEntry,
+} = require('../services/walletJoinService');
 const {
   notifyMatchLive,
   notifyMatchCompleted,
   notifyResultsPublished,
   notifyTournamentJoined,
 } = require('../services/tournamentPushEvents');
+const {
+  assertTransactionsForRealMoney,
+  TRANSACTIONS_REQUIRED_CODE,
+} = require('../services/mongoTxn');
 
 const router = express.Router();
-
-const MAX_BONUS_ENTRY_PERCENT = 0.2;
-
-const getEntryPaymentSplit = (user, entryFee) => {
-  const fee = Number(entryFee) || 0;
-  const bonusBalance = Number(user?.wallet?.bonusBalance) || 0;
-  const maxBonusAllowed = Math.floor(fee * MAX_BONUS_ENTRY_PERCENT);
-  const bonusUsed = Math.min(bonusBalance, maxBonusAllowed);
-  const realMoneyRequired = Math.max(fee - bonusUsed, 0);
-  return { bonusUsed, realMoneyRequired, maxBonusAllowed };
-};
 
 async function requireAdmin(req, res) {
   const admin = await User.findById(req.userId);
@@ -1192,8 +1191,20 @@ router.get('/admin/:id/results/export', authMiddleware, async (req, res) => {
 });
 
 // Register team — Team Name + Side (custom) + Game ID + UID for every player
-router.post('/:id/register-team', authMiddleware, async (req, res) => {
+router.post('/:id/register-team', authMiddleware, tournamentTeamLimiter, async (req, res) => {
   try {
+    try {
+      await assertTransactionsForRealMoney();
+    } catch (txnErr) {
+      if (txnErr.code === TRANSACTIONS_REQUIRED_CODE) {
+        return res.status(503).json({
+          error: txnErr.message,
+          code: TRANSACTIONS_REQUIRED_CODE,
+        });
+      }
+      throw txnErr;
+    }
+
     const user = await User.findById(req.userId);
     if (!user) return res.status(404).json({ error: 'User not found' });
     if (user.role === 'admin') {
@@ -1364,20 +1375,32 @@ router.post('/:id/register-team', authMiddleware, async (req, res) => {
 
     const team = await Team.create(teamPayload);
 
-    await TeamMember.create({
-      tournamentId: tournament._id,
-      teamId: team._id,
-      userId: req.userId,
-      gamingUsername: normalizedPlayers[0].name,
-      gamingUID: normalizedPlayers[0].gamingUID,
-      role: 'captain',
-    });
+    let member;
+    try {
+      member = await TeamMember.create({
+        tournamentId: tournament._id,
+        teamId: team._id,
+        userId: req.userId,
+        gamingUsername: normalizedPlayers[0].name,
+        gamingUID: normalizedPlayers[0].gamingUID,
+        role: 'captain',
+      });
+    } catch (memberErr) {
+      await Team.deleteOne({ _id: team._id });
+      if (memberErr && memberErr.code === 11000) {
+        return res.status(400).json({ error: 'You are already registered in this tournament' });
+      }
+      throw memberErr;
+    }
 
-    user.wallet.balance -= realMoneyRequired;
-    user.wallet.bonusBalance = Math.max((user.wallet.bonusBalance || 0) - bonusUsed, 0);
-    user.wallet.bonusUsed = (user.wallet.bonusUsed || 0) + bonusUsed;
-    user.tournament.participatedCount = (user.tournament.participatedCount || 0) + 1;
-    await user.save();
+    const updatedUser = await debitWalletForEntry(req.userId, { realMoneyRequired, bonusUsed });
+    if (!updatedUser) {
+      await TeamMember.deleteOne({ _id: member._id });
+      await Team.deleteOne({ _id: team._id });
+      return res.status(400).json({
+        error: `Insufficient real balance! Team entry is ₹${charge.totalAmount} (₹${charge.feePerPlayer} × ${charge.playersCharged} players; need ₹${realMoneyRequired} real; can use ₹${bonusUsed} bonus). Current: ₹${user.wallet.balance}.`,
+      });
+    }
 
     const entryLabel =
       structure.kind === 'lone_wolf'
@@ -1387,22 +1410,28 @@ router.post('/:id/register-team', authMiddleware, async (req, res) => {
           : 'Battle Royale';
     const sideLabel = side ? ` / Team ${side}` : '';
 
-    await WalletTransaction.create({
-      userId: req.userId,
-      type: 'tournament_entry',
-      amount: charge.totalAmount,
-      tournamentId: tournament._id,
-      description: `${entryLabel} team entry (₹${charge.feePerPlayer}/player × ${charge.playersCharged} = ₹${charge.totalAmount}) — ${tournament.name}${sideLabel}`,
-      status: 'completed',
-    });
+    try {
+      await WalletTransaction.create({
+        userId: req.userId,
+        type: 'tournament_entry',
+        amount: charge.totalAmount,
+        tournamentId: tournament._id,
+        description: `${entryLabel} team entry (₹${charge.feePerPlayer}/player × ${charge.playersCharged} = ₹${charge.totalAmount}) — ${tournament.name}${sideLabel}`,
+        status: 'completed',
+      });
+    } catch (txnErr) {
+      await TeamMember.deleteOne({ _id: member._id });
+      await Team.deleteOne({ _id: team._id });
+      await refundWalletForEntry(req.userId, { realMoneyRequired, bonusUsed });
+      throw txnErr;
+    }
 
     await notifyTournamentJoined(req.userId, tournament).catch(() => {});
 
-    tournament.currentParticipants = (teamCount + 1) * requiredPlayers;
-    if (!tournament.registeredPlayers.some((id) => String(id) === String(req.userId))) {
-      tournament.registeredPlayers.push(req.userId);
-    }
-    await tournament.save();
+    await Tournament.findByIdAndUpdate(tournament._id, {
+      $set: { currentParticipants: (teamCount + 1) * requiredPlayers },
+      $addToSet: { registeredPlayers: req.userId },
+    });
 
     res.status(201).json({
       message:
