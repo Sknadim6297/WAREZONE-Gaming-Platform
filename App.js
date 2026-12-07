@@ -2,13 +2,10 @@ import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { LogBox, View, StyleSheet, StatusBar, Platform } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import * as SplashScreen from 'expo-splash-screen';
-import Constants from 'expo-constants';
 import { enableScreens } from 'react-native-screens';
 
-// Web blanks stack cards with native screens. Expo Go can also miss RNSScreen* fabric
-// registrations after major SDK bumps — fall back to JS screens there.
-const isExpoGo = Constants.appOwnership === 'expo';
-if (Platform.OS === 'web' || isExpoGo) {
+// Web requires JS-backed screens; native builds must use their compiled screens module.
+if (Platform.OS === 'web') {
   enableScreens(false);
 }
 

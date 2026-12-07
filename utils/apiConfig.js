@@ -36,6 +36,11 @@ function normalizeApiBase(url) {
   return base;
 }
 
+function isLoopbackHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  return host === 'localhost' || host === '::1' || /^127\./.test(host);
+}
+
 function readConfiguredUrl() {
   return (
     process.env.EXPO_PUBLIC_API_URL ||
@@ -95,6 +100,17 @@ export function getApiUrl() {
   if (configured) {
     try {
       const { hostname, protocol } = new URL(configured);
+      if (__DEV__ && Platform.OS !== 'web' && isLoopbackHost(hostname)) {
+        const lan = getExpoLanApiUrl();
+        if (lan) {
+          warnOnce(
+            '[API] Replacing loopback development URL (%s) with the Expo host (%s). This requires the same Wi-Fi; set EXPO_PUBLIC_API_URL to a public HTTPS API for cellular testing.',
+            configured,
+            lan
+          );
+          return lan;
+        }
+      }
       if (isPrivateOrLocalHost(hostname) && !__DEV__) {
         console.error(
           '[API] EXPO_PUBLIC_API_URL points to a private/local host (%s). Use a public HTTPS URL for production.',
