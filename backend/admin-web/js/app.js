@@ -262,14 +262,14 @@ const App = (() => {
     const txs = recentTx.transactions || recentTx.items || [];
     const maxCount = Math.max(t.upcoming || 0, t.live || 0, t.completed || 0, 1);
     root().innerHTML = AdminUI.layout('dashboard', `
-      ${AdminUI.pageHead('Dashboard', 'Operations snapshot for matches, players and payouts.')}
+      ${AdminUI.pageHead('Dashboard', 'Operations snapshot for matches, players and payouts.', '', { icon: 'dashboard' })}
       <div class="kpi-grid">
-        <div class="kpi"><div class="lbl">Total tournaments</div><div class="val">${t.total || 0}</div><div class="hint">${t.cancelled || 0} cancelled</div></div>
-        <div class="kpi"><div class="lbl">Active tournaments</div><div class="val">${t.live || 0}</div><div class="hint">${t.upcoming || 0} upcoming</div></div>
-        <div class="kpi"><div class="lbl">Total players</div><div class="val">${stats.totalUsers || 0}</div><div class="hint">${stats.verifiedUsers || 0} verified</div></div>
-        <div class="kpi"><div class="lbl">Wallet float</div><div class="val">${AdminUI.money(stats.totalWalletBalance)}</div><div class="hint">Held in player wallets</div></div>
-        <div class="kpi"><div class="lbl">Prize distributed</div><div class="val">${AdminUI.money(pay.payouts?.totalPrizePaid)}</div><div class="hint">${pay.payouts?.paid || 0} paid payouts</div></div>
-        <div class="kpi"><div class="lbl">Pending payments</div><div class="val">${pay.payouts?.pending || 0}</div><div class="hint">${pay.refunds?.pending || 0} refunds in queue</div></div>
+        ${AdminUI.kpiCard({ label: 'Total tournaments', value: t.total || 0, hint: `${t.cancelled || 0} cancelled`, iconName: 'trophy', tone: '' })}
+        ${AdminUI.kpiCard({ label: 'Active tournaments', value: t.live || 0, hint: `${t.upcoming || 0} upcoming`, iconName: 'play', tone: 'blue' })}
+        ${AdminUI.kpiCard({ label: 'Total players', value: stats.totalUsers || 0, hint: `${stats.verifiedUsers || 0} verified`, iconName: 'users', tone: 'cyan' })}
+        ${AdminUI.kpiCard({ label: 'Wallet float', value: AdminUI.money(stats.totalWalletBalance), hint: 'Held in player wallets', iconName: 'wallet', tone: 'amber' })}
+        ${AdminUI.kpiCard({ label: 'Prize distributed', value: AdminUI.money(pay.payouts?.totalPrizePaid), hint: `${pay.payouts?.paid || 0} paid payouts`, iconName: 'crown', tone: 'green' })}
+        ${AdminUI.kpiCard({ label: 'Pending payments', value: pay.payouts?.pending || 0, hint: `${pay.refunds?.pending || 0} refunds in queue`, iconName: 'banknote', tone: 'amber' })}
       </div>
       <div class="split">
         <div class="card card-pad">
@@ -556,65 +556,126 @@ const App = (() => {
     await Promise.all((games || []).map(async (g) => {
       modesByGame[g._id] = await AdminAPI.modes(g._id).catch(() => []);
     }));
-    const gameId = t.game?._id || t.game || games[0]?._id || '';
+    const gameId = String(t.game?._id || t.game || games[0]?._id || '');
+    const selectedMt = String(t.matchType?._id || t.matchType || '');
+    const selectedFormat = String(t.playerFormat || t.mode || 'solo');
+    const activeMaps = (maps || []).filter((m) => m.active !== false);
+    const mtOptions = (matchTypes || []).filter((mt) => mt.active !== false).map((mt) => {
+      const look = AdminUI.mtTone(mt.name);
+      return {
+        value: String(mt._id),
+        title: mt.name,
+        subtitle: mt.isTeamVsTeam ? 'Team vs Team' : (mt.hasKillRewards ? 'Kill rewards' : 'Standard'),
+        icon: look.ico,
+        tone: look.tone === 'tone-blue' ? 'sel-tone-blue' : look.tone === 'tone-cyan' ? 'sel-tone-cyan' : 'sel-tone-purple',
+        selected: selectedMt ? selectedMt === String(mt._id) : false,
+        attrs: {
+          kill: mt.hasKillRewards ? 1 : 0,
+          tvt: mt.isTeamVsTeam ? 1 : 0,
+          'default-slots': mt.defaultSlots || 48,
+        },
+      };
+    });
+    if (mtOptions.length && !mtOptions.some((o) => o.selected)) mtOptions[0].selected = true;
+
     root().innerHTML = AdminUI.layout(nav, `
       ${AdminUI.pageHead(
         id ? 'Edit tournament' : 'Create new tournament',
-        id ? 'Update match settings without changing player entries.' : 'Add a new match to the operations calendar.',
-        `<button class="btn btn-secondary" id="back">Back to tournaments</button>`
+        id ? 'Update match settings without changing player entries.' : 'Build a match with visual game, mode and format selectors.',
+        `<button class="btn btn-secondary" id="back">${AdminUI.icon.trophy} Back to tournaments</button>`,
+        { icon: 'trophy' }
       )}
-      <form id="t-form" class="form-card">
+      <form id="t-form" class="form-card tournament-form">
         <div class="form-grid">
           <div class="form-section">
-            <h3>Match identity</h3>
+            <h3>01 · Match identity</h3>
             <p>Name and catalog shown to players in the app.</p>
           </div>
           <div class="field full"><label>Tournament name <span class="req">*</span></label><input name="name" required value="${AdminUI.esc(t.name || '')}" placeholder="e.g. 1 VS 1 CLASH SQUAD TOURNAMENT" /></div>
-          <div class="field"><label>Game <span class="req">*</span></label>
-            <select name="game" id="f-game">${(games || []).map((g) => `<option value="${g._id}" ${g._id === gameId ? 'selected' : ''}>${AdminUI.esc(g.name)}</option>`).join('')}</select>
+          ${AdminUI.selectionField({
+            label: 'Select game',
+            required: true,
+            name: 'game',
+            selectId: 'f-game',
+            variant: 'game',
+            options: (games || []).map((g) => ({
+              value: String(g._id),
+              title: g.name,
+              subtitle: 'Tap to select',
+              image: g.image || '',
+              icon: 'gamepad',
+              tone: 'sel-tone-purple',
+              selected: String(g._id) === gameId,
+            })),
+          })}
+          <div class="field full sel-field" data-sel-root="f-mode">
+            <label>Game mode <span class="req">*</span></label>
+            <select class="sel-native" name="gameMode" id="f-mode" required tabindex="-1" aria-hidden="true"></select>
+            <div class="sel-grid compact" role="listbox" aria-label="Game mode"></div>
+            <span class="help">Modes update automatically for the selected game.</span>
           </div>
-          <div class="field"><label>Game mode <span class="req">*</span></label><select name="gameMode" id="f-mode"></select></div>
 
           <div class="form-section">
-            <h3>Match setup</h3>
-            <p><b>Match Type</b> is the game category (from catalog). <b>Player Format</b> is Solo / Duo / Squad. Entry fee is always <b>per player</b>; backend multiplies by roster size.</p>
+            <h3>02 · Match setup</h3>
+            <p><b>Match Type</b> is the catalog category. <b>Player Format</b> is Solo / Duo / Squad. Entry fee is always <b>per player</b>.</p>
           </div>
-          <div class="field"><label>Match Type <span class="req">*</span></label>
-            <select name="matchType" id="f-match-type" required>
-              ${(matchTypes || []).filter((mt) => mt.active !== false).map((mt) => {
-                const selectedId = String(t.matchType?._id || t.matchType || '');
-                const sel = selectedId === String(mt._id) ? 'selected' : '';
-                return `<option value="${mt._id}" ${sel} data-kill="${mt.hasKillRewards ? 1 : 0}" data-tvt="${mt.isTeamVsTeam ? 1 : 0}" data-default-slots="${mt.defaultSlots || 48}">${AdminUI.esc(mt.name)}</option>`;
-              }).join('') || '<option value="">Create Match Types first</option>'}
-            </select>
-            <span class="help">Managed under Settings → Match Types. Shown to players as Match Type.</span>
-          </div>
-          <div class="field"><label>Player Format <span class="req">*</span></label>
-            <select name="playerFormat" id="f-player-format" required>
-              ${playerFormatOptions(t.playerFormat || t.mode || 'solo')}
-            </select>
-            <span class="help">Solo = 1, Duo = 2, Squad = 4 players per entry.</span>
-          </div>
-          <div class="field"><label>Map</label>
-            <select name="map">${(maps || []).map((m) => `<option value="${AdminUI.esc(m.name)}" ${m.name === t.map ? 'selected' : ''}>${AdminUI.esc(m.name)}</option>`).join('') || '<option value="Bermuda">Bermuda</option>'}</select>
-          </div>
+          ${AdminUI.selectionField({
+            label: 'Match type',
+            required: true,
+            name: 'matchType',
+            selectId: 'f-match-type',
+            variant: 'compact',
+            help: 'Managed under Settings → Match Types.',
+            options: mtOptions.length ? mtOptions : [{ value: '', title: 'Create Match Types first', icon: 'layers', selected: true }],
+          })}
+          ${AdminUI.selectionField({
+            label: 'Player format',
+            required: true,
+            name: 'playerFormat',
+            selectId: 'f-player-format',
+            variant: 'format',
+            help: 'Solo = 1 · Duo = 2 · Squad = 4 players per entry.',
+            options: [
+              { value: 'solo', title: 'Solo', subtitle: '1 Player', icon: 'user', tone: 'sel-tone-purple', selected: selectedFormat === 'solo' },
+              { value: 'duo', title: 'Duo', subtitle: '2 Players', icon: 'users2', tone: 'sel-tone-blue', selected: selectedFormat === 'duo' },
+              { value: 'squad', title: 'Squad', subtitle: '4 Players', icon: 'users4', tone: 'sel-tone-cyan', selected: selectedFormat === 'squad' || selectedFormat === 'team' },
+            ],
+          })}
+          ${AdminUI.selectionField({
+            label: 'Select map',
+            required: false,
+            name: 'map',
+            selectId: 'f-map',
+            variant: 'map',
+            allowEmpty: true,
+            emptyLabel: 'No map',
+            options: (activeMaps.length ? activeMaps : [{ name: 'Bermuda' }]).map((m) => ({
+              value: m.name,
+              title: m.name,
+              subtitle: 'Map',
+              image: m.image || '',
+              icon: 'map',
+              tone: 'sel-tone-cyan',
+              selected: String(m.name) === String(t.map || ''),
+            })),
+          })}
           <div class="field">
             <label>Players per entry</label>
             <input id="f-ppt" type="number" readonly value="1" />
-            <span class="help">Fixed 48-slot grid. Solo picks 1 slot, Duo 2, Squad 4 when joining.</span>
+            <span class="help">Solo picks 1 slot, Duo 2, Squad 4 when joining.</span>
           </div>
           <div class="field"><label>Start date & time <span class="req">*</span></label><input name="startDate" type="datetime-local" required value="${localInput(t.startDate)}" /></div>
 
           <div class="form-section">
-            <h3>Entry & prizes</h3>
-            <p>Entry fee is <b>per player</b>. Backend calculates payable = fee × players for the selected Player Format.</p>
+            <h3>03 · Entry and prizes</h3>
+            <p>Entry fee is <b>per player</b>. Backend calculates payable = fee × roster size.</p>
           </div>
           <div class="field"><label>Entry Fee / Player (₹)</label><input name="entryFee" type="number" min="0" value="${t.entryFee ?? 0}" /></div>
           <div class="field"><label>Prize pool</label><input name="prizePool" type="number" min="0" value="${t.prizePool ?? 0}" /><span class="help">Leave 0 to hide Prize Pool on the player app.</span></div>
-          <div class="field" id="kill-wrap"><label>Prize per Kill</label><input name="perKill" type="number" min="0" value="${t.perKill ?? 0}" /><span class="help">Leave 0 to hide Prize per Kill. Only used when Match Type allows kill rewards.</span></div>
+          <div class="field" id="kill-wrap"><label>Prize per Kill</label><input name="perKill" type="number" min="0" value="${t.perKill ?? 0}" /><span class="help">Only when Match Type allows kill rewards.</span></div>
 
           <div class="form-section">
-            <h3>Banner & description</h3>
+            <h3>04 · Banner and description</h3>
             <p>Banner and about text appear at the top of player match details.</p>
           </div>
           <div class="field full"><label>Banner title</label><input name="bannerTitle" value="${AdminUI.esc(t.bannerTitle || '')}" placeholder="e.g. 1 VS 1 CLASH SQUAD TOURNAMENT" /></div>
@@ -622,16 +683,16 @@ const App = (() => {
           <div class="field full"><label>About this match</label><textarea name="description" placeholder="Short description shown under match details">${AdminUI.esc(t.description || '')}</textarea></div>
 
           <div class="form-section">
-            <h3>Rules & regulations</h3>
-            <p>One rule per line. Players see this list on match details. Leave the defaults or write your own.</p>
+            <h3>05 · Rules and regulations</h3>
+            <p>One rule per line. Players see this list on match details.</p>
           </div>
           <div class="field full"><label>Match rules</label>
             <textarea name="rules" style="min-height:140px">${AdminUI.esc(rulesToText(t.rules) || DEFAULT_RULES_TEXT)}</textarea>
           </div>
 
           <div class="form-section">
-            <h3>Room ID &amp; Password</h3>
-            <p>Optional now. Only players who have <b>joined this match</b> can see these (when unlocked or force-shown). Non-joined users never see them.</p>
+            <h3>06 · Room credentials</h3>
+            <p>Optional. Only joined players can see these when unlocked or force-shown.</p>
           </div>
           <div class="field"><label>Room ID</label><input name="roomId" value="${AdminUI.esc(t.roomId || '')}" placeholder="Free Fire Room ID" /></div>
           <div class="field"><label>Password</label><input name="roomPassword" value="${AdminUI.esc(t.roomPassword || '')}" placeholder="Room password" /></div>
@@ -639,25 +700,38 @@ const App = (() => {
             <input type="checkbox" name="showRoomCredentials" ${t.showRoomCredentials ? 'checked' : ''} />
             Show Room ID and Password to joined players now
           </label></div>
-          ${id ? '' : `<div class="field full"><label style="display:flex;gap:8px;align-items:center;font-weight:600">
-            <input type="checkbox" name="publishNow" value="true" checked />
-            Publish now — make this Upcoming so players can see and join it
-          </label>
-          <span class="help">Leave unchecked to save as Draft. You can publish later from the tournament list.</span></div>`}
+
+          ${id ? '' : `
+          <div class="form-section">
+            <h3>07 · Publishing</h3>
+            <p>Publish now for Upcoming, or save as Draft.</p>
+          </div>
+          ${AdminUI.selectionField({
+            label: 'Publish status',
+            name: 'publishNow',
+            selectId: 'f-publish',
+            variant: 'publish',
+            options: [
+              { value: 'true', title: 'Publish now', subtitle: 'Visible as Upcoming', icon: 'play', tone: 'sel-tone-purple', selected: true },
+              { value: '', title: 'Save as draft', subtitle: 'Publish later from list', icon: 'edit', tone: 'sel-tone-muted', selected: false },
+            ],
+          })}`}
         </div>
-        <div class="modal-foot" style="padding-top:8px">
+        <div class="modal-foot form-actions">
           <button class="btn btn-ghost" type="button" id="cancel">Cancel</button>
-          <button class="btn btn-primary" type="submit">${id ? 'Save changes' : 'Create tournament'}</button>
+          <button class="btn btn-primary" type="submit">${AdminUI.icon.plus} ${id ? 'Save changes' : 'Create tournament'}</button>
         </div>
       </form>`);
     AdminUI.bindShell();
-    const fillModes = () => {
+    const formEl = document.getElementById('t-form');
+    const fillModes = (preserveMode = true) => {
       const gid = document.getElementById('f-game').value;
       const modes = modesByGame[gid] || [];
-      const current = String(t.gameMode?._id || t.gameMode || '');
-      document.getElementById('f-mode').innerHTML = modes.map((m) =>
-        `<option value="${m._id}" ${String(m._id) === current ? 'selected' : ''}>${AdminUI.esc(m.name)}</option>`
-      ).join('') || '<option value="">No modes</option>';
+      const current = preserveMode
+        ? String(document.getElementById('f-mode')?.value || t.gameMode?._id || t.gameMode || '')
+        : '';
+      AdminUI.renderModeCards('f-mode', modes, current);
+      AdminUI.bindSelection(formEl);
     };
     const syncStructureFields = () => {
       const opt = document.getElementById('f-match-type')?.selectedOptions?.[0];
@@ -673,19 +747,25 @@ const App = (() => {
       if (pptEl) pptEl.value = String(playersPerTeamFor(format));
       const gid = document.getElementById('f-game').value;
       syncGameModeFromMatchType(modesByGame[gid] || []);
+      AdminUI.refreshSelectionCards('f-mode');
+      AdminUI.refreshSelectionCards('f-match-type');
+      AdminUI.refreshSelectionCards('f-player-format');
+      AdminUI.refreshSelectionCards('f-map');
+      if (document.getElementById('f-publish')) AdminUI.refreshSelectionCards('f-publish');
     };
-    fillModes();
+    AdminUI.bindSelection(formEl);
+    fillModes(true);
     syncStructureFields();
-    AdminUI.bindImageUploads(document.getElementById('t-form'));
+    AdminUI.bindImageUploads(formEl);
     document.getElementById('f-game').onchange = () => {
-      fillModes();
+      fillModes(false);
       syncStructureFields();
     };
     document.getElementById('f-match-type').onchange = syncStructureFields;
     document.getElementById('f-player-format').onchange = syncStructureFields;
     document.getElementById('back').onclick = () => go('tournaments');
     document.getElementById('cancel').onclick = () => go('tournaments');
-    document.getElementById('t-form').onsubmit = (e) => {
+    formEl.onsubmit = (e) => {
       e.preventDefault();
       guarded(async () => {
         const fd = new FormData(e.target);
@@ -1733,14 +1813,37 @@ const App = (() => {
     root().innerHTML = AdminUI.layout('match-types', '<div class="loading">Loading Match Types…</div>');
     AdminUI.bindShell();
     const list = await AdminAPI.matchTypes();
+    const items = list || [];
+    const activeCount = items.filter((m) => m.active !== false).length;
+    const inactiveCount = items.length - activeCount;
     root().innerHTML = AdminUI.layout('match-types', `
-      ${AdminUI.pageHead('Match Types', 'Simple catalog shown as Match Type on tournaments. Add a name, activate/deactivate, or delete.', `<button class="btn btn-primary" id="add-mt">${AdminUI.icon.plus} Add Match Type</button>`)}
+      ${AdminUI.pageHead(
+        'Match Types',
+        'Catalog shown as Match Type on tournaments. Activate, edit, or remove types without leaving this control surface.',
+        `<button class="btn btn-primary" id="add-mt">${AdminUI.icon.plus} Add Match Type</button>`,
+        { icon: 'layers' }
+      )}
+      <div class="mt-summary">
+        ${AdminUI.kpiCard({ label: 'Total types', value: items.length, hint: 'In catalog', iconName: 'layers' })}
+        ${AdminUI.kpiCard({ label: 'Active', value: activeCount, hint: 'Selectable on forms', iconName: 'checkCircle', tone: 'green' })}
+        ${AdminUI.kpiCard({ label: 'Inactive', value: inactiveCount, hint: 'Hidden from new matches', iconName: 'power', tone: 'amber' })}
+      </div>
+      <div class="mt-card-grid">
+        ${items.map((m) => {
+          const look = AdminUI.mtTone(m.name);
+          return `<div class="mt-card ${look.tone}">
+            <div class="mt-ico">${AdminUI.icon[look.ico] || AdminUI.icon.layers}</div>
+            <h4>${AdminUI.esc(m.name)}</h4>
+            <p>${m.active === false ? 'Inactive' : 'Active · available on tournament forms'}</p>
+          </div>`;
+        }).join('') || ''}
+      </div>
       <div class="card"><div class="table-wrap"><table>
         <thead><tr><th>Name</th><th>Status</th><th>Actions</th></tr></thead>
-        <tbody>${(list || []).map((m) => `<tr>
+        <tbody>${items.map((m) => `<tr>
           <td><b>${AdminUI.esc(m.name)}</b></td>
           <td>${m.active === false ? badge('draft') : badge('active')}</td>
-          <td>${AdminUI.actionsMenu(m._id, [
+          <td>${AdminUI.iconActions(m._id, [
             { act: 'edit', label: 'Edit' },
             { act: m.active === false ? 'activate' : 'deactivate', label: m.active === false ? 'Activate' : 'Deactivate' },
             { act: 'delete', label: 'Delete', danger: true },
@@ -1817,7 +1920,7 @@ const App = (() => {
       <div class="card"><div class="table-wrap"><table>
         <thead><tr><th>Name</th><th>Status</th><th>Actions</th></tr></thead>
         <tbody>${(list || []).map((m) => `<tr><td>${AdminUI.esc(m.name)}</td><td>${m.active === false ? badge('draft') : badge('active')}</td>
-          <td>${AdminUI.actionsMenu(m._id, [
+          <td>${AdminUI.iconActions(m._id, [
             { act: 'edit', label: 'Edit' },
             { act: m.active === false ? 'activate' : 'deactivate', label: m.active === false ? 'Activate' : 'Deactivate' },
             { act: 'delete', label: 'Delete', danger: true },

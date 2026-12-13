@@ -16,7 +16,7 @@ const {
 } = require('../middleware/rateLimit');
 const router = express.Router();
 
-const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key';
+const { getJwtSecret, JWT_EXPIRES_IN } = require('../config/jwt');
 const REFERRAL_BONUS = 25;
 
 // Register
@@ -160,8 +160,8 @@ router.post('/register', authRegisterLimiter, async (req, res) => {
     // Create JWT token
     const token = jwt.sign(
       { userId: user._id, role: user.role, v: user.authVersion },
-      JWT_SECRET,
-      { expiresIn: '30d' }
+      getJwtSecret(),
+      { expiresIn: JWT_EXPIRES_IN }
     );
 
     res.status(201).json({
@@ -260,8 +260,8 @@ router.post('/login', authLoginLimiter, async (req, res) => {
     // Create JWT token
     const token = jwt.sign(
       { userId: user._id, role: user.role, v: user.authVersion },
-      JWT_SECRET,
-      { expiresIn: '30d' }
+      getJwtSecret(),
+      { expiresIn: JWT_EXPIRES_IN }
     );
 
     res.json({
@@ -326,7 +326,7 @@ router.post('/admin-login', authLoginLimiter, async (req, res) => {
       return res.status(403).json({ error: 'Account is not active' });
     }
 
-    const token = jwt.sign({ userId: user._id, role: user.role, v: user.authVersion }, JWT_SECRET, { expiresIn: '30d' });
+    const token = jwt.sign({ userId: user._id, role: user.role, v: user.authVersion }, getJwtSecret(), { expiresIn: JWT_EXPIRES_IN });
     res.json({
       message: 'Login successful',
       token,
@@ -474,8 +474,8 @@ router.post('/google', async (req, res) => {
 
     const token = jwt.sign(
       { userId: user._id, role: user.role, v: user.authVersion },
-      JWT_SECRET,
-      { expiresIn: '30d' }
+      getJwtSecret(),
+      { expiresIn: JWT_EXPIRES_IN }
     );
 
     res.json({
@@ -562,7 +562,7 @@ router.post('/forgot-password', authOtpLimiter, async (req, res) => {
     }
     if (channel === 'email' && !otpDelivery.emailConfigured()) {
       // Still create OTP for local/dev (debugOtp / server logs), but warn clearly
-      console.warn('[forgot-password] SMTP not configured — OTP will only appear in logs/debugOtp');
+      console.warn('[forgot-password] SMTP not configured — development debug response may be available');
     }
 
     const otp = adminReset.generateOtp();
@@ -704,17 +704,9 @@ async function completePasswordReset(req, res) {
       return res.status(404).json({ error: 'Account not found' });
     }
 
-    user.password = await bcrypt.hash(password, 10);
-    user.authProvider = user.authProvider === 'google' ? 'google' : 'local';
-    user.updatedAt = new Date();
-    await user.save();
-
-    record.used = true;
-    await record.save();
-    await AdminPasswordReset.updateMany(
-      { email: emailRaw, used: false },
-      { $set: { used: true } }
-    );
+    if (!await adminReset.consumePasswordReset(record, user, password)) {
+      return res.status(400).json({ error: 'Reset session invalid or expired.' });
+    }
 
     res.json({ message: 'Password updated. You can login now.' });
   } catch (error) {

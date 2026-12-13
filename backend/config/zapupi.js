@@ -1,3 +1,5 @@
+const { isProductionRuntime } = require('./payments');
+
 const truthy = (v) => {
   const s = String(v ?? '').trim().toLowerCase();
   return s === 'true' || s === '1' || s === 'yes' || s === 'on';
@@ -16,33 +18,42 @@ function getZapUpiConfig() {
     process.env.ZAPUPI_KEY || process.env.ZAPUPI_ZAP_KEY || process.env.ZAP_KEY || ''
   ).trim();
   const env = String(process.env.ZAPUPI_ENV || 'test').trim().toLowerCase();
-  const enabled = process.env.ZAPUPI_ENABLED === undefined || process.env.ZAPUPI_ENABLED === ''
-    ? true
-    : truthy(process.env.ZAPUPI_ENABLED);
+  const enabled = truthy(process.env.ZAPUPI_ENABLED);
   const configured = Boolean(zapKey);
+  const mode = ['production', 'cashier', 'zappay'].includes(env) ? env : 'test';
+  const webhookReady = mode === 'test' || Boolean(process.env.ZAPUPI_WEBHOOK_SECRET?.trim());
+  const productionModeReady = !isProductionRuntime() || mode !== 'test';
 
   const minAmount = Math.max(1, parseInt(process.env.ZAPUPI_MIN_AMOUNT || '1', 10) || 1);
   const maxAmount = Math.max(minAmount, parseInt(process.env.ZAPUPI_MAX_AMOUNT || '10000', 10) || 10000);
+
+  // Active ZapUPI cashier (panel ID). Sent as cashier_id on create-order.
+  const cashierId = String(
+    process.env.ZAPUPI_CASHIER_ID || process.env.CASHIER_ID || ''
+  ).trim();
 
   // Optional comma list. Empty = any amount within min/max is allowed.
   const allowedRaw = String(process.env.ZAPUPI_ALLOWED_TOPUP_AMOUNTS || '').trim();
   const allowedTopupAmounts = allowedRaw
     ? allowedRaw
-        .split(',')
-        .map((x) => normalizeInrAmount(x))
-        .filter((n) => Number.isFinite(n) && n > 0)
+      .split(',')
+      .map((x) => normalizeInrAmount(x))
+      .filter((n) => Number.isFinite(n) && n > 0)
     : [];
+
+  const apiBase = 'https://pay.zapupi.com/api';
 
   return {
     enabled,
     configured,
-    ready: enabled && configured,
+    ready: enabled && configured && webhookReady && productionModeReady,
     zapKey,
-    env: env === 'production' || env === 'cashier' || env === 'zappay' ? env : 'test',
+    cashierId,
+    env: mode,
     acceptTestWebhooks: env !== 'production' && env !== 'cashier' && env !== 'zappay',
-    baseUrl: 'https://pay.zapupi.com/api',
-    createOrderUrl: 'https://pay.zapupi.com/api/create-order',
-    orderStatusUrl: 'https://pay.zapupi.com/api/order-status',
+    baseUrl: apiBase,
+    createOrderUrl: `${apiBase}/create-order`,
+    orderStatusUrl: `${apiBase}/order-status`,
     successUrl: 'https://zapupi.com/payment?s=s',
     failedUrl: 'https://zapupi.com/payment?s=f',
     timeoutUrl: 'https://zapupi.com/payment?s=t',
@@ -56,7 +67,8 @@ function getZapUpiConfig() {
 
 function assertValidTopupAmount(amount) {
   const cfg = getZapUpiConfig();
-  const amountNum = normalizeInrAmount(amount);
+  const raw = typeof amount === 'string' || typeof amount === 'number' ? String(amount) : '';
+  const amountNum = /^\d+(?:\.\d{1,2})?$/.test(raw) ? Number(raw) : NaN;
   if (!Number.isFinite(amountNum) || amountNum <= 0) {
     const err = new Error('Please enter a valid amount.');
     err.code = 'INVALID_AMOUNT';
@@ -88,8 +100,8 @@ function assertZapUpiReady() {
     err.status = 503;
     throw err;
   }
-  if (!cfg.configured) {
-    const err = new Error('ZapUPI is not configured. Set ZAPUPI_KEY in backend/.env (never put the key in the app).');
+  if (!cfg.ready) {
+    const err = new Error('ZapUPI configuration is incomplete.');
     err.code = 'ZAPUPI_NOT_CONFIGURED';
     err.status = 503;
     throw err;

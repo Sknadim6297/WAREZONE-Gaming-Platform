@@ -1,110 +1,21 @@
-# ZapUPI Payment Integration — WAREZONE
+# ZapUPI payment readiness
 
-Production ZapUPI flows for **wallet top-up** and **tournament entry (Pay & Join)**.
+Payments stay disabled in the application and backend environment. Local automated tests use a temporary MongoDB deployment and a mocked provider.
 
-Server-side webhook + Order Status API verification is the source of truth.  
-The app never credits wallet or joins a tournament from a frontend-only success callback.
+## Hostinger and provider configuration
 
----
+- Set the API public origin to `https://api.nazora.tech`. The application API base includes a separate `/api` suffix.
+- Store the Zap key on Hostinger as `ZAPUPI_KEY`. Configure the intended gateway mode explicitly. Production refuses test-mode credentials and notifications for settlement.
+- In the ZapUPI dashboard, verify the account is live-capable, the intended cashier can receive UPI payments, and the selected live mode matches the API configuration. Set `ZAPUPI_CASHIER_ID` where the merchant needs to select a sub-cashier. The provider describes this field as optional.
+- Route `/api/payments/zapupi/webhook` through trusted ingress. Allowlist the gateway IP shown in the merchant dashboard at the edge, remove any incoming `x-zapupi-webhook-secret` header, and inject the configured `ZAPUPI_WEBHOOK_SECRET` after the source check. Protect the upstream from direct access. This header belongs to WAREZONE's edge and backend. ZapUPI's public docs provide the gateway IP configuration and webhook body, without a signing specification.
+- Verify the MongoDB replica set and unique order, provider-transaction and ledger indexes before enabling any funds flow. Existing index names and duplicate historical transaction IDs need a deployment check.
 
-## 1. Environment variables
+[ZapUPI API reference](https://zapupi.com/docs) ? [ZapUPI dashboard configuration](https://panel.zapupi.com/api-keys)
 
-### Backend (`backend/.env` and Render `sk-win-api`)
+## Settlement and reconciliation
 
-| Variable | Purpose |
-|---|---|
-| `PAYMENT_ENABLED` | Master switch. Must be `true` for live ZapUPI. |
-| `ZAPUPI_ENABLED` | Gateway switch (default true if unset). |
-| `ZAPUPI_KEY` | Merchant key from ZapUPI (server-only). Alias: `ZAPUPI_ZAP_KEY`. |
-| `ZAPUPI_ENV` | `test` or `production` / `cashier` / `zappay`. |
-| `PUBLIC_BASE_URL` | Public HTTPS API origin used to build webhook URL. |
-| `ZAPUPI_MIN_AMOUNT` | Min INR (default `1`). |
-| `ZAPUPI_MAX_AMOUNT` | Max INR (default `10000`). |
-| `ZAPUPI_ALLOWED_TOPUP_AMOUNTS` | Optional `100,500,1000` — empty = any amount in range. |
-| `ZAPUPI_ORDER_EXPIRY_MINUTES` | Pending order expiry (default `20`). |
+The server creates a local order before contacting the provider and saves the order owner, amount and currency on the server. A callback only queues verification through the authenticated order-status request. A matching order ID, expected INR currency, exact order and paid amounts, transaction ID and expected provider environment are required before settlement. A missing currency field is interpreted as INR under the documented INR-only API contract. Portal and app redirects are presentation signals.
 
-### App / PWA (`/.env` and `eas.json`)
+The backend acknowledges accepted callbacks with HTTP 200 and asks the provider to retry transient verification failures with a non-200 response. The owner can also check order status. Wallet credit and paid-tournament fulfillment commit their financial and fulfillment records atomically. Uncredited legacy orders require a fresh authenticated status check. An uncredited order with a previously applied ledger marker requires manual reconciliation because older releases could save that marker before changing the wallet. The old webhook-only repair command is disabled.
 
-| Variable | Purpose |
-|---|---|
-| `EXPO_PUBLIC_PAYMENT_ENABLED` | Must be `true` so the app opens ZapUPI instead of dummy top-up. |
-
-**Never** put `ZAPUPI_KEY` in the React Native app, APK, or website JS.
-
----
-
-## 2. ZapUPI dashboard
-
-1. Create / log into your ZapUPI merchant account.
-2. Copy the API key (`zap_key`).
-3. Set webhook URL to:
-
-```text
-https://YOUR_API_DOMAIN/api/payments/zapupi/webhook
-```
-
-Examples:
-
-- Local tunnel: `https://xxxx.ngrok-free.dev/api/payments/zapupi/webhook`
-- Render: `https://sk-win-api.onrender.com/api/payments/zapupi/webhook`
-
-4. Start in **test** environment (`ZAPUPI_ENV=test`). Test txn IDs may start with `DUMMY` and are ignored when `ZAPUPI_ENV` is production/cashier/zappay.
-
----
-
-## 3. How tournament payment works
-
-1. User fills Game ID/UID (or team roster) and taps Join.
-2. App calls `POST /api/payments/zapupi/create-order` with tournament + join metadata (no trusted amount).
-3. Backend loads tournament fee from DB (`resolveEntryCharge`), creates `PaymentOrder` (`purpose: tournament_entry`), calls ZapUPI create-order.
-4. App opens `payment_url` in `ZapUpiPaymentScreen` WebView (same screen).
-5. User pays via ZapUPI QR / UPI.
-6. ZapUPI webhook → backend always returns `{ status: "ok" }`, then verifies via Order Status API.
-7. On verified SUCCESS + amount match → `fulfillTournamentEntryPayment` joins once (idempotent).
-8. App polls `GET /api/payments/zapupi/status/:orderId` and shows success only after `tournamentJoined` / `PAID`.
-
----
-
-## 4. How wallet top-up works
-
-1. User picks amount (presets ₹100 / ₹500 / ₹1000 or custom).
-2. App calls `POST /api/payments/zapupi/create-qr` with amount.
-3. Backend validates min/max/(optional allow-list), creates `PaymentOrder` (`purpose: wallet_topup`).
-4. Same WebView payment UX.
-5. Webhook + Order Status verification → atomic wallet `$inc` + ledger row (`transactionId: ZAP_{orderId}`).
-6. Duplicate webhooks cannot credit twice (`walletCredited` claim + unique txn key).
-
----
-
-## 5. API endpoints
-
-| Method | Path | Auth | Role |
-|---|---|---|---|
-| GET | `/api/payments/config` | yes | Public config (no secrets) |
-| POST | `/api/payments/zapupi/create-qr` | yes | Wallet top-up order |
-| POST | `/api/payments/zapupi/create-order` | yes | Tournament entry order |
-| GET | `/api/payments/zapupi/status/:orderId` | yes | Poll + verify |
-| POST | `/api/payments/zapupi/cancel/:orderId` | yes | User cancel (still verifies first) |
-| POST | `/api/payments/zapupi/webhook` | no | ZapUPI webhook (always 200) |
-
----
-
-## 6. Troubleshooting webhooks
-
-- Confirm `PUBLIC_BASE_URL` is HTTPS and reachable from the internet.
-- Confirm dashboard webhook path ends with `/api/payments/zapupi/webhook`.
-- Check API logs for `WEBHOOK_RECEIVED`, `AMOUNT_MISMATCH`, `WEBHOOK_TEST_IGNORED`.
-- Inspect `PaymentOrder` and `PaymentLog` in MongoDB.
-- If status stays PENDING, poll status endpoint manually after paying.
-
----
-
-## 7. Testing checklist
-
-- [ ] Wallet top-up success credits once
-- [ ] Duplicate webhook does not double-credit
-- [ ] Tournament entry success joins once
-- [ ] Already-joined user cannot create another paid join
-- [ ] Amount mismatch fails without delivery
-- [ ] `PAYMENT_ENABLED=false` blocks gateway and allows testing top-up only
-- [ ] Test env payments ignored when `ZAPUPI_ENV=production`
+A sandbox `Order not found` remains pending until the provider can produce authoritative status. Review older paid orders without fulfillment and reimburse or resolve paid orders whose tournament capacity is no longer available before rollout.

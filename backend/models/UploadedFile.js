@@ -6,6 +6,7 @@ const uploadedFileSchema = new mongoose.Schema(
     mimetype: { type: String, required: true },
     data: { type: Buffer, required: true },
     size: { type: Number, default: 0 },
+    sanitized: { type: Boolean, default: false },
   },
   { timestamps: true }
 );

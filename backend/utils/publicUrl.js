@@ -6,10 +6,22 @@
 const PRIVATE_HOST =
   /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/i;
 
+const STALE_MEDIA_HOST =
+  /^(sk-win-api\.onrender\.com|sk-win-media\.onrender\.com)$/i;
+
 let publicUrlWarned = false;
 
 function isPrivateHost(hostname) {
   return !hostname || PRIVATE_HOST.test(hostname);
+}
+
+function shouldRewriteMediaHost(hostname, pathname) {
+  if (isPrivateHost(hostname)) return true;
+  if (STALE_MEDIA_HOST.test(hostname)) return true;
+  if (hostname && hostname.endsWith('.onrender.com') && /^\/uploads\//i.test(pathname || '')) {
+    return true;
+  }
+  return false;
 }
 
 function warnOnce(...args) {
@@ -66,7 +78,7 @@ function normalizeMediaUrl(url, req) {
   if (url.startsWith('http://') || url.startsWith('https://')) {
     try {
       const parsed = new URL(url);
-      if (isPrivateHost(parsed.hostname)) {
+      if (shouldRewriteMediaHost(parsed.hostname, parsed.pathname)) {
         const baseParsed = new URL(base);
         parsed.protocol = baseParsed.protocol;
         parsed.hostname = baseParsed.hostname;
@@ -82,4 +94,9 @@ function normalizeMediaUrl(url, req) {
   return `${base}/${url.replace(/^\//, '')}`;
 }
 
-module.exports = { getPublicBaseUrl, normalizeMediaUrl, isPrivateHost };
+module.exports = {
+  getPublicBaseUrl,
+  normalizeMediaUrl,
+  isPrivateHost,
+  shouldRewriteMediaHost,
+};

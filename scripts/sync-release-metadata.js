@@ -99,6 +99,10 @@ export const IOS_INSTALL_URL = IOS_APP_STORE_URL || IOS_TESTFLIGHT_URL;
 function main() {
   const { version, versionCode } = readAppVersion();
   const prev = readExistingRelease();
+  if (version !== prev.version || versionCode !== prev.versionCode) {
+    console.log(`[release] retaining published APK v${prev.version} while app v${version} is pending release`);
+    return;
+  }
   writeReleaseConfig({ version, versionCode, prev });
   writeWebsiteRelease({ version, prev });
   console.log(`[release] synced metadata → v${version} (versionCode ${versionCode})`);

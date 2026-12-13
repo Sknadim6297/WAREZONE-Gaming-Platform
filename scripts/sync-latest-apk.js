@@ -44,6 +44,11 @@ function findNewestApk(dirs) {
 function main() {
   syncMetadata();
   const release = loadRelease();
+  const { expo } = require('../app.json');
+  if (release.version !== expo.version || release.versionCode !== expo.android.versionCode) {
+    console.log(`[apk] retaining published ${release.fileName} while app v${expo.version} is pending release`);
+    return;
+  }
   const DEST_FILE = path.join(DEST_DIR, release.fileName);
 
   const argPath = process.argv[2] ? path.resolve(process.argv[2]) : null;

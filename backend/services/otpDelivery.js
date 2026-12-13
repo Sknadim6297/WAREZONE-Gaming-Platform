@@ -71,7 +71,7 @@ async function sendSmsTwilio(phone, otp) {
     }
   );
   if (!result.ok) {
-    console.error('[otp] Twilio SMS failed:', result.status, result.text?.slice(0, 240));
+    console.error('[otp] Twilio SMS failed:', result.status);
     return { sent: false, channel: 'sms', error: result.data?.message || 'SMS failed' };
   }
   return { sent: true, channel: 'sms' };
@@ -98,7 +98,7 @@ async function sendWhatsAppTwilio(phone, otp) {
     }
   );
   if (!result.ok) {
-    console.error('[otp] Twilio WhatsApp failed:', result.status, result.text?.slice(0, 240));
+    console.error('[otp] Twilio WhatsApp failed:', result.status);
     return { sent: false, channel: 'whatsapp', error: result.data?.message || 'WhatsApp failed' };
   }
   return { sent: true, channel: 'whatsapp' };
@@ -116,7 +116,7 @@ async function sendSmsFast2Sms(phone, otp) {
     const res = await fetch(url);
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.return === false) {
-      console.error('[otp] Fast2SMS failed:', data);
+      console.error('[otp] Fast2SMS failed');
       return { sent: false, channel: 'sms', error: data.message || 'SMS failed' };
     }
     return { sent: true, channel: 'sms' };
@@ -203,9 +203,7 @@ async function deliverOtp({ email, phone, otp, channel = 'auto' }) {
   }
 
   const sent = results.filter((r) => r.sent).map((r) => r.channel);
-  if (!sent.length) {
-    console.log(`[otp] FALLBACK ${email || phone} => ${otp} (no provider, or send failed)`);
-  }
+  if (!sent.length) console.warn('[otp] Delivery unavailable');
 
   return {
     sent: sent.length > 0,

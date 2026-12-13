@@ -61,7 +61,7 @@ const paymentOrderSchema = new mongoose.Schema(
       default: 'zapupi',
     },
     paymentUrl: String,
-    zapupiTxnId: { type: String, index: true, sparse: true },
+    zapupiTxnId: String,
     zapupiUtr: String,
     zapupiEnvironment: String,
     qrExpiresAt: Date,
@@ -87,9 +87,10 @@ const paymentOrderSchema = new mongoose.Schema(
     failureReason: String,
     rawCreateResponse: mongoose.Schema.Types.Mixed,
     lastStatusPayload: mongoose.Schema.Types.Mixed,
-    /** Last ZapUPI webhook body — used when order-status API returns "Order not found" (common in test/sandbox). */
+    /** Legacy notification details for historical orders. */
     lastWebhookPayload: mongoose.Schema.Types.Mixed,
     lastVerifiedAt: Date,
+    providerVerifiedAt: Date,
     metadata: mongoose.Schema.Types.Mixed,
     /** Legacy Cashfree fields kept so old rows still load. */
     cashfreeOrderId: String,

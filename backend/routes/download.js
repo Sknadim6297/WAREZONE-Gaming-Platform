@@ -16,7 +16,31 @@ const DOWNLOAD_DIRS = [
 const PUBLIC_ROOT = fs.existsSync(REPO_PUBLIC) ? REPO_PUBLIC : BACKEND_PUBLIC;
 const DOWNLOADS_DIR = DOWNLOAD_DIRS.find((dir) => fs.existsSync(dir)) || path.join(REPO_PUBLIC, 'downloads');
 
-const RELEASE = require('../../release.config.cjs');
+function loadReleaseConfig() {
+  const candidates = [
+    path.join(__dirname, '..', 'release.config.cjs'), // Hostinger self-contained package
+    path.join(__dirname, '..', '..', 'release.config.cjs'), // monorepo root
+  ];
+  for (const candidate of candidates) {
+    try {
+      // eslint-disable-next-line import/no-dynamic-require, global-require
+      return require(candidate);
+    } catch {
+      /* try next */
+    }
+  }
+  return {
+    version: '1.0.0',
+    versionCode: 1,
+    fileName: 'WAREZONE.apk',
+    title: 'WAREZONE Tournament',
+    androidMin: 'Android 8.0 (API 26)+',
+    releaseNotes: '',
+    externalDownloadUrl: '',
+  };
+}
+
+const RELEASE = loadReleaseConfig();
 
 const DEFAULT_RELEASE = {
   version: RELEASE.version,

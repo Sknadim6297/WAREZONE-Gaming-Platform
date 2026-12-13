@@ -2,12 +2,6 @@ import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { LogBox, View, StyleSheet, StatusBar, Platform } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import * as SplashScreen from 'expo-splash-screen';
-import { enableScreens } from 'react-native-screens';
-
-// Web requires JS-backed screens; native builds must use their compiled screens module.
-if (Platform.OS === 'web') {
-  enableScreens(false);
-}
 
 LogBox.ignoreLogs([
   "Codegen didn't run",
@@ -78,10 +72,11 @@ function MainTabNavigator() {
     <Tab.Navigator
       initialRouteName="HomeTab"
       tabBar={(props) => <CustomTabBar {...props} />}
+      detachInactiveScreens={false}
       screenOptions={{
         headerShown: false,
         lazy: true,
-        freezeOnBlur: !IS_WEB,
+        freezeOnBlur: false,
         sceneStyle: { flex: 1, backgroundColor: WELCOME_BG },
       }}
     >
@@ -212,12 +207,12 @@ function AppNavigator() {
       <Stack.Navigator
         key={navKey}
         initialRouteName={initialRouteName}
+        detachInactiveScreens={false}
         screenOptions={{
           headerShown: false,
           gestureEnabled: false,
           // freeze/detach blank out screens on react-native-web
-          freezeOnBlur: !IS_WEB,
-          detachInactiveScreens: !IS_WEB,
+          freezeOnBlur: false,
           cardStyle: { backgroundColor: WELCOME_BG, flex: 1 },
           ...(IS_WEB
             ? {

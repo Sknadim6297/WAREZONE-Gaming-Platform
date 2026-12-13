@@ -21,22 +21,20 @@ const zapupi = require('../services/zapupiService');
 const { creditWalletForPaymentOrder } = require('../services/walletCreditService');
 const { fulfillTournamentEntryPayment } = require('../services/tournamentEntryFulfillment');
 const lifecycle = require('../services/tournamentLifecycle');
+const { assertTransactionsForRealMoney } = require('../services/mongoTxn');
 
 const router = express.Router();
 
-function publicBaseUrl(req) {
-  const fromEnv = (
-    process.env.PUBLIC_BASE_URL ||
-    process.env.BACKEND_URL ||
-    ''
-  ).replace(/\/$/, '');
-  if (fromEnv) return fromEnv;
-  const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
-  return `${proto}://${req.get('host')}`;
-}
-
-function webhookUrl(req) {
-  return `${publicBaseUrl(req)}/api/payments/zapupi/webhook`;
+function webhookUrl() {
+  let url;
+  try { url = new URL(process.env.PUBLIC_BASE_URL || ''); } catch (_) { /* missing configuration */ }
+  if (!url || url.protocol !== 'https:' || url.username || url.password ||
+      url.pathname !== '/' || url.search || url.hash) {
+    throw Object.assign(new Error('Configure PUBLIC_BASE_URL as an HTTPS origin'), {
+      code: 'ZAPUPI_NOT_CONFIGURED', status: 503,
+    });
+  }
+  return `${url.origin}/api/payments/zapupi/webhook`;
 }
 
 async function writeLog(entry) {
@@ -57,6 +55,11 @@ function userFacingError(code, fallback) {
     PAYMENT_DISABLED: PAYMENT_DISABLED_MESSAGE,
     ZAPUPI_DISABLED: 'UPI payments are temporarily unavailable. Please try again later.',
     ZAPUPI_NOT_CONFIGURED: 'Payment gateway is not configured yet. Please contact support.',
+    ZAPUPI_NO_CASHIER:
+      'Payment gateway has no active UPI cashier. Link and activate a UPI merchant/cashier in the ZapUPI panel, then retry.',
+    ZAPUPI_AUTH_FAILED: 'Payment gateway credentials were rejected. Check ZAPUPI_KEY on the server.',
+    ZAPUPI_ACCOUNT_PENDING:
+      'Payment gateway account is not fully approved yet (KYC/activation pending). Live payments stay off until approval.',
     ZAPUPI_API_ERROR: 'Unable to reach the payment gateway. Please try again.',
     INVALID_AMOUNT: 'Please enter a valid amount.',
     ORDER_NOT_FOUND: 'Payment order not found.',
@@ -65,6 +68,7 @@ function userFacingError(code, fallback) {
     PAYMENT_CANCELLED: 'Payment was cancelled.',
     PAYMENT_PENDING: 'Payment is still pending. Complete UPI and wait a moment.',
     INVALID_ORDER: 'Invalid payment order.',
+    TRANSACTIONS_REQUIRED: 'Payments are temporarily unavailable on this deployment.',
     NETWORK_ERROR: 'Network error. Please check your connection and try again.',
     TIMEOUT: 'Payment timed out. If money was deducted, wait or contact support with your Order ID.',
     DUPLICATE_CALLBACK: 'This payment was already processed.',
@@ -83,6 +87,7 @@ function customerMobile(user) {
 
 async function settleSuccessfulPayment(paymentOrder, { source, txnId, utr } = {}) {
   const purpose = paymentOrder.purpose || paymentOrder.metadata?.purpose || 'wallet_topup';
+  if (!isPaymentEnabled() || !paymentOrder.providerVerifiedAt) return { purpose, status: 'PENDING' };
 
   if (txnId) paymentOrder.zapupiTxnId = paymentOrder.zapupiTxnId || String(txnId);
   if (utr) paymentOrder.zapupiUtr = paymentOrder.zapupiUtr || String(utr);
@@ -152,167 +157,75 @@ function buildStatusPayload(paymentOrder, extra = {}) {
   };
 }
 
-async function verifyAndSettle(paymentOrder, { source, webhookPayload } = {}) {
-  let remote = null;
-  let statusApiUnavailable = false;
-  const paymentsOn = isPaymentEnabled();
+function inrSubunits(value) {
+  const text = String(value ?? '');
+  if (!/^\d+(?:\.\d{1,2})?$/.test(text)) return NaN;
+  const [whole, fraction = ''] = text.split('.');
+  const subunits = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  return Number.isSafeInteger(subunits) ? subunits : NaN;
+}
 
+async function verifyAndSettle(paymentOrder, { source } = {}) {
+  if (!isPaymentEnabled()) return { localStatus: 'PENDING' };
+  let remote;
   try {
     remote = await zapupi.getOrderStatus(paymentOrder.orderId);
-    if (remote?.unavailable || remote?.notFound || !remote?.status) {
-      statusApiUnavailable = true;
-    }
-  } catch (apiErr) {
-    statusApiUnavailable = true;
-    console.warn('[payments] order-status failed:', apiErr.message);
+  } catch (error) {
+    await writeLog({ orderId: paymentOrder.orderId, event: 'STATUS_API_REQUIRED', source,
+      success: false, errorCode: error.code || 'STATUS_API_UNAVAILABLE' });
+    return { localStatus: 'PENDING', statusApiUnavailable: true };
   }
-
-  // ZapUPI does not document signed webhooks. Treat webhook bodies as untrusted
-  // notifications only. Real-money settlement requires authenticated order-status.
-  // Demo/sandbox (PAYMENT_ENABLED=false) may still use stored webhook payload for
-  // local plumbing tests when status API returns "Order not found".
-  if (statusApiUnavailable || !remote?.status) {
-    if (paymentsOn) {
-      paymentOrder.lastStatusPayload = remote?.raw || paymentOrder.lastStatusPayload;
-      paymentOrder.lastVerifiedAt = new Date();
-      await paymentOrder.save();
-      await writeLog({
-        orderId: paymentOrder.orderId,
-        paymentOrderId: paymentOrder._id,
-        userId: paymentOrder.userId,
-        event: 'STATUS_API_REQUIRED',
-        source,
-        success: false,
-        message: 'Webhook ignored for settlement; authenticated order-status required',
-        errorCode: 'STATUS_API_REQUIRED',
-        requestPayload: webhookPayload ? { order_id: webhookPayload.order_id || webhookPayload.orderId } : undefined,
-      });
-      return { localStatus: 'PENDING', remote, statusApiUnavailable: true, webhookIgnored: true };
-    }
-
-    const wh =
-      webhookPayload ||
-      paymentOrder.lastWebhookPayload ||
-      null;
-    const fromWh = zapupi.remoteFromWebhookPayload(wh, paymentOrder.orderId);
-    if (fromWh && zapupi.isSuccessStatus(fromWh.status)) {
-      console.log('[payments] demo webhook fallback (payments disabled)', {
-        orderId: paymentOrder.orderId,
-        source,
-        reason: remote?.message || 'status_unavailable',
-      });
-      remote = fromWh;
-    } else if (!remote?.status) {
-      paymentOrder.lastStatusPayload = remote?.raw || paymentOrder.lastStatusPayload;
-      paymentOrder.lastVerifiedAt = new Date();
-      await paymentOrder.save();
-      return { localStatus: 'PENDING', remote, statusApiUnavailable: true };
-    }
+  if (!remote?.ok || remote.unavailable || !remote.status) {
+    return { localStatus: 'PENDING', statusApiUnavailable: true };
   }
-
-  paymentOrder.lastStatusPayload = remote.raw;
-  paymentOrder.lastVerifiedAt = new Date();
-  if (remote.txnId) paymentOrder.zapupiTxnId = String(remote.txnId);
-  if (remote.utr) paymentOrder.zapupiUtr = String(remote.utr);
-  if (remote.environment) paymentOrder.zapupiEnvironment = String(remote.environment);
 
   const cfg = getZapUpiConfig();
-  if (
-    !cfg.acceptTestWebhooks &&
-    zapupi.isTestEnvironment(remote.environment || paymentOrder.zapupiEnvironment, remote.txnId || paymentOrder.zapupiTxnId)
-  ) {
-    paymentOrder.failureReason = 'TEST_WEBHOOK_IGNORED_IN_PRODUCTION';
-    await paymentOrder.save();
-    return { ignored: true, localStatus: 'PENDING', remote };
+  const environment = String(remote.environment || '').trim().toLowerCase();
+  const expectedEnvironments = cfg.env === 'production' ? ['cashier', 'zappay'] : [cfg.env];
+  if (String(remote.orderId ?? '') !== paymentOrder.orderId ||
+      paymentOrder.currency !== 'INR' ||
+      String(remote.currency ?? 'INR').toUpperCase() !== 'INR' ||
+      !expectedEnvironments.includes(environment) ||
+      (cfg.env !== 'test' && zapupi.isTestEnvironment(environment, remote.txnId))) {
+    await writeLog({ orderId: paymentOrder.orderId, event: 'PROVIDER_RESPONSE_MISMATCH', source, success: false });
+    return { localStatus: 'PENDING' };
   }
 
   const localStatus = zapupi.mapZapStatusToLocal(remote.status);
-
-  // Never fall back to our own expected amount — that would skip verification.
   if (localStatus === 'SUCCESS') {
-    const alreadyAmountOk =
-      ['SUCCESS', 'PAID'].includes(paymentOrder.status) &&
-      paymentOrder.failureReason !== 'AMOUNT_MISMATCH' &&
-      paymentOrder.failureReason !== 'REMOTE_AMOUNT_MISSING';
-
-    if (!alreadyAmountOk) {
-      const rawPaid = remote.payAmount ?? remote.amount;
-      const paidAmount = Number(rawPaid);
-      const expected = Number(paymentOrder.amount);
-
-      if (rawPaid === undefined || rawPaid === null || rawPaid === '' || !Number.isFinite(paidAmount)) {
-        paymentOrder.failureReason = 'REMOTE_AMOUNT_MISSING';
-        await paymentOrder.save();
-        await writeLog({
-          orderId: paymentOrder.orderId,
-          paymentOrderId: paymentOrder._id,
-          userId: paymentOrder.userId,
-          event: 'REMOTE_AMOUNT_MISSING',
-          source,
-          success: false,
-          responsePayload: {
-            remoteStatus: remote.status,
-            payAmount: remote.payAmount,
-            amount: remote.amount,
-            fromWebhookFallback: Boolean(remote.fromWebhookFallback),
-          },
-          errorCode: 'REMOTE_AMOUNT_MISSING',
-        });
-        // Keep pending so a later status poll can settle once ZapUPI returns amount.
-        return { localStatus: 'PENDING', missingAmount: true, remote };
-      }
-
-      if (!Number.isFinite(expected) || Math.abs(paidAmount - expected) > 0.05) {
-        paymentOrder.status = 'FAILED';
-        paymentOrder.failureReason = 'AMOUNT_MISMATCH';
-        await paymentOrder.save();
-        await writeLog({
-          orderId: paymentOrder.orderId,
-          paymentOrderId: paymentOrder._id,
-          userId: paymentOrder.userId,
-          event: 'AMOUNT_MISMATCH',
-          source,
-          success: false,
-          responsePayload: { expected, paid: paidAmount },
-          errorCode: 'AMOUNT_MISMATCH',
-        });
-        return { localStatus: 'FAILED', mismatch: true, remote };
-      }
+    const expected = inrSubunits(paymentOrder.amount);
+    if (expected <= 0 || inrSubunits(remote.amount) !== expected ||
+        inrSubunits(remote.payAmount) !== expected || typeof remote.txnId !== 'string' ||
+        !remote.txnId.trim()) {
+      await writeLog({ orderId: paymentOrder.orderId, event: 'PROVIDER_PAYMENT_MISMATCH', source, success: false });
+      return { localStatus: 'PENDING' };
     }
-
-    // Revive orders that were wrongly cancelled after a successful pay.
-    if (['CANCELLED', 'EXPIRED', 'USER_DROPPED'].includes(paymentOrder.status)) {
-      paymentOrder.failureReason = undefined;
+    const verified = await PaymentOrder.findOneAndUpdate({
+      _id: paymentOrder._id, userId: paymentOrder.userId, amount: paymentOrder.amount,
+      currency: 'INR', providerVerifiedAt: null, walletCredited: { $ne: true },
+      tournamentJoined: { $ne: true },
+    }, { $set: {
+      status: 'SUCCESS', providerVerifiedAt: new Date(), lastVerifiedAt: new Date(),
+      lastStatusPayload: remote.raw, zapupiTxnId: remote.txnId,
+      zapupiUtr: remote.utr, zapupiEnvironment: environment,
+    }, $unset: { failureReason: 1 } }, { new: true });
+    const order = verified || await PaymentOrder.findById(paymentOrder._id);
+    if (!order?.providerVerifiedAt || order.zapupiTxnId !== remote.txnId) {
+      return { localStatus: 'PENDING' };
     }
-    paymentOrder.status = 'SUCCESS';
-    if (paymentOrder.failureReason === 'REMOTE_AMOUNT_MISSING') {
-      paymentOrder.failureReason = undefined;
-    }
-    await paymentOrder.save();
-    const settle = await settleSuccessfulPayment(paymentOrder, {
-      source: remote.fromWebhookFallback ? `${source || 'api'}:webhook_fallback` : source,
-      txnId: remote.txnId,
-      utr: remote.utr,
-    });
-    return { localStatus: 'SUCCESS', settle, remote };
+    return { localStatus, settle: await settleSuccessfulPayment(order, { source }) };
   }
 
   if (['FAILED', 'CANCELLED', 'EXPIRED'].includes(localStatus)) {
-    if (!['SUCCESS', 'PAID'].includes(paymentOrder.status)) {
-      paymentOrder.status = localStatus;
-      paymentOrder.failureReason = remote.status || localStatus;
-      await paymentOrder.save();
-    }
-  } else {
-    paymentOrder.status = paymentOrder.status === 'CREATED' ? 'PENDING' : paymentOrder.status;
-    await paymentOrder.save();
+    await PaymentOrder.updateOne({
+      _id: paymentOrder._id, providerVerifiedAt: null,
+      walletCredited: { $ne: true }, tournamentJoined: { $ne: true },
+    }, { $set: { status: localStatus, failureReason: localStatus, lastVerifiedAt: new Date() } });
   }
-
-  return { localStatus, remote };
+  return { localStatus };
 }
 
 async function createZapUpiOrder({
-  req,
   user,
   amountNum,
   purpose = 'wallet_topup',
@@ -320,8 +233,9 @@ async function createZapUpiOrder({
   metadata = {},
 }) {
   const cfg = assertZapUpiReady();
+  await assertTransactionsForRealMoney();
   const orderId = uniqueOrderId();
-  const notifyUrl = webhookUrl(req);
+  const notifyUrl = webhookUrl();
   const expiry = new Date(Date.now() + cfg.orderExpiryMinutes * 60 * 1000);
 
   await writeLog({
@@ -338,6 +252,12 @@ async function createZapUpiOrder({
     tournamentId ? String(tournamentId) : '',
   ].filter(Boolean);
 
+  const paymentOrder = await PaymentOrder.create({
+    orderId, userId: user._id, purpose, tournamentId: tournamentId || undefined,
+    amount: amountNum, currency: cfg.currency, status: 'CREATED', paymentMethod: 'zapupi',
+    qrExpiresAt: expiry, metadata: { purpose, ...metadata },
+  });
+
   const created = await zapupi.createOrder({
     orderId,
     amount: amountNum,
@@ -346,21 +266,11 @@ async function createZapUpiOrder({
     webhookUrl: notifyUrl,
   });
 
-  const paymentOrder = await PaymentOrder.create({
-    orderId: created.orderId || orderId,
-    userId: user._id,
-    purpose,
-    tournamentId: tournamentId || undefined,
-    amount: amountNum,
-    currency: cfg.currency,
-    status: 'PENDING',
-    paymentMethod: 'zapupi',
-    paymentUrl: created.paymentUrl,
-    qrExpiresAt: expiry,
-    zapupiEnvironment: cfg.env,
-    rawCreateResponse: created.raw,
-    metadata: { purpose, ...metadata },
-  });
+  paymentOrder.paymentUrl = created.paymentUrl;
+  paymentOrder.rawCreateResponse = created.raw;
+  await paymentOrder.save();
+  await PaymentOrder.updateOne({ _id: paymentOrder._id, status: 'CREATED' }, { $set: { status: 'PENDING' } });
+  paymentOrder.status = 'PENDING';
 
   await writeLog({
     orderId: paymentOrder.orderId,
@@ -446,7 +356,6 @@ async function handleCreateWalletOrder(req, res) {
     }
 
     const { paymentOrder } = await createZapUpiOrder({
-      req,
       user,
       amountNum,
       purpose: 'wallet_topup',
@@ -460,7 +369,7 @@ async function handleCreateWalletOrder(req, res) {
       })
     );
   } catch (error) {
-    console.error('[payments] create wallet order error:', error.message, error.payload || '');
+    console.error('[payments] create wallet order failed:', error.code || 'INTERNAL_ERROR');
     await writeLog({
       userId: req.userId,
       event: 'CREATE_QR_FAILED',
@@ -468,12 +377,11 @@ async function handleCreateWalletOrder(req, res) {
       success: false,
       message: error.message,
       errorCode: error.code || 'ZAPUPI_API_ERROR',
-      responsePayload: error.payload,
     });
     res.status(error.status || 500).json({
       success: false,
       code: error.code || 'ZAPUPI_API_ERROR',
-      message: userFacingError(error.code, error.message),
+      message: userFacingError(error.code),
     });
   }
 }
@@ -559,7 +467,8 @@ async function handleCreateTournamentOrder(req, res) {
       tournamentJoined: false,
     }).sort({ createdAt: -1 });
     if (paidPendingJoin) {
-      const settle = await settleSuccessfulPayment(paidPendingJoin, { source: 'api' });
+      const verified = await verifyAndSettle(paidPendingJoin, { source: 'api' });
+      const settle = verified.settle || {};
       return res.json({
         success: true,
         orderId: paidPendingJoin.orderId,
@@ -671,7 +580,6 @@ async function handleCreateTournamentOrder(req, res) {
     }
 
     const { paymentOrder } = await createZapUpiOrder({
-      req,
       user,
       amountNum,
       purpose: 'tournament_entry',
@@ -687,7 +595,7 @@ async function handleCreateTournamentOrder(req, res) {
       })
     );
   } catch (error) {
-    console.error('[payments] create tournament order error:', error.message, error.payload || '');
+    console.error('[payments] create tournament order failed:', error.code || 'INTERNAL_ERROR');
     await writeLog({
       userId: req.userId,
       event: 'CREATE_ORDER_FAILED',
@@ -695,12 +603,11 @@ async function handleCreateTournamentOrder(req, res) {
       success: false,
       message: error.message,
       errorCode: error.code || 'ZAPUPI_API_ERROR',
-      responsePayload: error.payload,
     });
     res.status(error.status || 500).json({
       success: false,
       code: error.code || 'ZAPUPI_API_ERROR',
-      message: userFacingError(error.code, error.message),
+      message: userFacingError(error.code),
     });
   }
 }
@@ -743,6 +650,7 @@ async function handleStatus(req, res) {
 
     if (
       purpose === 'wallet_topup' &&
+      paymentOrder.providerVerifiedAt &&
       ['SUCCESS', 'PAID'].includes(paymentOrder.status) &&
       !paymentOrder.walletCredited
     ) {
@@ -763,6 +671,7 @@ async function handleStatus(req, res) {
 
     if (
       purpose === 'tournament_entry' &&
+      paymentOrder.providerVerifiedAt &&
       ['SUCCESS', 'PAID'].includes(paymentOrder.status) &&
       !paymentOrder.tournamentJoined
     ) {
@@ -806,8 +715,11 @@ async function handleStatus(req, res) {
         /* fall through to expired */
       }
       if (!['SUCCESS', 'PAID', 'FAILED'].includes(paymentOrder.status)) {
-        paymentOrder.status = 'EXPIRED';
-        await paymentOrder.save();
+        const expired = await PaymentOrder.updateOne({
+          _id: paymentOrder._id, providerVerifiedAt: null,
+          status: { $nin: ['SUCCESS', 'PAID', 'FAILED'] },
+        }, { $set: { status: 'EXPIRED' } });
+        if (expired.matchedCount) paymentOrder.status = 'EXPIRED';
       }
       if (paymentOrder.status === 'EXPIRED') {
         return res.json(
@@ -897,7 +809,7 @@ async function handleStatus(req, res) {
     res.status(error.status || 500).json({
       success: false,
       code: error.code || 'NETWORK_ERROR',
-      message: userFacingError(error.code, error.message),
+      message: userFacingError(error.code),
     });
   }
 }
@@ -936,7 +848,6 @@ async function handleCancel(req, res) {
     try {
       const verified = await verifyAndSettle(paymentOrder, {
         source: 'api',
-        webhookPayload: paymentOrder.lastWebhookPayload,
       });
       if (verified.localStatus === 'SUCCESS') {
         const fresh = await PaymentOrder.findById(paymentOrder._id);
@@ -954,21 +865,13 @@ async function handleCancel(req, res) {
       /* still allow local cancel if not paid */
     }
 
-    // If webhook already reported Success but settle hasn't finished, do NOT cancel.
-    const wh = paymentOrder.lastWebhookPayload;
-    if (wh && zapupi.isSuccessStatus(wh.status) && !paymentOrder.walletCredited && !paymentOrder.tournamentJoined) {
-      return res.json({
-        success: true,
-        status: 'PENDING',
-        message: 'Payment received — wallet is being updated. Please wait a moment.',
-        code: 'PAYMENT_PENDING',
-      });
-    }
-
     if (!['FAILED', 'EXPIRED', 'CANCELLED', 'SUCCESS', 'PAID'].includes(paymentOrder.status)) {
-      paymentOrder.status = 'CANCELLED';
-      paymentOrder.failureReason = 'USER_CANCELLED';
-      await paymentOrder.save();
+      const cancelled = await PaymentOrder.findOneAndUpdate({
+        _id: paymentOrder._id, providerVerifiedAt: null,
+        status: { $nin: ['SUCCESS', 'PAID', 'FAILED', 'EXPIRED'] },
+      }, { $set: { status: 'CANCELLED', failureReason: 'USER_CANCELLED' } }, { new: true });
+      if (!cancelled) return res.json({ success: true, status: 'PENDING', code: 'PAYMENT_PENDING' });
+      paymentOrder.status = cancelled.status;
     }
 
     await writeLog({
@@ -1000,96 +903,28 @@ async function handleCancel(req, res) {
  */
 router.post('/zapupi/webhook', paymentWebhookLimiter, async (req, res) => {
   const ack = () => res.status(200).json({ status: 'ok' });
+  if (!isPaymentEnabled()) return ack();
+  const expectedSecret = String(process.env.ZAPUPI_WEBHOOK_SECRET || '').trim();
+  if (getZapUpiConfig().env !== 'test' && !expectedSecret) {
+    return res.status(503).json({ status: 'retry' });
+  }
+  if (expectedSecret) {
+    const expected = Buffer.from(expectedSecret);
+    const supplied = Buffer.from(req.get('x-zapupi-webhook-secret') || '');
+    if (expected.length !== supplied.length || !crypto.timingSafeEqual(expected, supplied)) return ack();
+  }
+  const { order_id: orderId } = req.body || {};
+  if (typeof orderId !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(orderId)) return ack();
+
   try {
-    const payload = req.body && typeof req.body === 'object' ? req.body : {};
-    // Never log secrets; strip accidental key fields from audit payload.
-    const safePayload = { ...payload };
-    delete safePayload.zap_key;
-    delete safePayload.zapKey;
-    delete safePayload.secret_key;
-    delete safePayload.token_key;
-    const orderId = payload.order_id || payload.orderId;
-    const txnId = payload.txn_id || payload.txnId;
-    const utr = payload.utr;
-    const environment = payload.environment;
-
-    await writeLog({
-      orderId,
-      event: 'WEBHOOK_RECEIVED',
-      source: 'webhook',
-      requestPayload: safePayload,
-      success: true,
-      message: 'Untrusted notification — settlement requires order-status API',
-    });
-
-    if (!orderId) return ack();
-
-    const paymentOrder = await PaymentOrder.findOne({ orderId });
-    if (!paymentOrder) {
-      await writeLog({
-        orderId,
-        event: 'WEBHOOK_UNKNOWN_ORDER',
-        source: 'webhook',
-        success: false,
-        errorCode: 'INVALID_ORDER',
-      });
-      return ack();
+    const order = await PaymentOrder.findOne({ orderId });
+    if (order && !order.walletCredited && !order.tournamentJoined) {
+      const result = await verifyAndSettle(order, { source: 'webhook' });
+      if (result.statusApiUnavailable) return res.status(503).json({ status: 'retry' });
     }
-
-    // Always persist the webhook body — needed when order-status is unavailable.
-    paymentOrder.lastWebhookPayload = payload;
-    if (txnId) paymentOrder.zapupiTxnId = String(txnId);
-    if (utr) paymentOrder.zapupiUtr = String(utr);
-    if (environment) paymentOrder.zapupiEnvironment = String(environment);
-    paymentOrder.lastVerifiedAt = new Date();
-    await paymentOrder.save();
-
-    if (paymentOrder.walletCredited || paymentOrder.tournamentJoined) {
-      await writeLog({
-        orderId,
-        paymentOrderId: paymentOrder._id,
-        userId: paymentOrder.userId,
-        event: 'WEBHOOK_DUPLICATE',
-        source: 'webhook',
-        message: 'Already processed',
-        errorCode: 'DUPLICATE_CALLBACK',
-      });
-      return ack();
-    }
-
-    if (!isPaymentEnabled()) {
-      await writeLog({
-        orderId,
-        event: 'WEBHOOK_REJECTED_PAYMENT_DISABLED',
-        source: 'webhook',
-        success: false,
-        errorCode: 'PAYMENT_DISABLED',
-      });
-      return ack();
-    }
-
-    const cfg = getZapUpiConfig();
-    if (!cfg.acceptTestWebhooks && zapupi.isTestEnvironment(environment, txnId)) {
-      await writeLog({
-        orderId,
-        event: 'WEBHOOK_TEST_IGNORED',
-        source: 'webhook',
-        success: false,
-        errorCode: 'TEST_IGNORED',
-      });
-      return ack();
-    }
-
-    try {
-      await verifyAndSettle(paymentOrder, { source: 'webhook', webhookPayload: payload });
-    } catch (verifyErr) {
-      console.error('[payments] webhook verify error:', verifyErr.message);
-    }
-
     return ack();
-  } catch (error) {
-    console.error('[payments] webhook error:', error.message);
-    return ack();
+  } catch (_) {
+    return res.status(503).json({ status: 'retry' });
   }
 });
 
@@ -1108,6 +943,6 @@ router.post(
   handleCreateTournamentOrder
 );
 router.get('/zapupi/status/:orderId', authMiddleware, requirePaymentsEnabled, handleStatus);
-router.post('/zapupi/cancel/:orderId', authMiddleware, handleCancel);
+router.post('/zapupi/cancel/:orderId', authMiddleware, requirePaymentsEnabled, handleCancel);
 
 module.exports = router;

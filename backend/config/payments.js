@@ -2,7 +2,7 @@
  * Master payment switch for testing phase.
  * When PAYMENT_ENABLED=false, no real-money payment / top-up / gateway calls run.
  * Set PAYMENT_ENABLED=true in backend/.env to enable ZapUPI (still requires ZAPUPI_KEY).
- * Currently off so Add Coins credits the wallet directly for testing.
+ * Demo credits require an explicit opt-in outside production.
  */
 
 const truthy = (v) => {
@@ -27,17 +27,15 @@ function isPaymentEnabled() {
   return truthy(raw);
 }
 
-/**
- * Free/demo wallet credits (POST /wallet/topup without ZapUPI).
- * Allowed only when payments are OFF and either:
- *  - NODE_ENV is not production, OR
- *  - ALLOW_DEMO_WALLET_CREDIT=true is explicitly set (isolated staging).
- */
-function allowDemoWalletCredit() {
-  if (isPaymentEnabled()) return false;
-  if (truthy(process.env.ALLOW_DEMO_WALLET_CREDIT)) return true;
+function isProductionRuntime() {
   const env = String(process.env.NODE_ENV || '').trim().toLowerCase();
-  return env !== 'production';
+  return env === 'production' || env === 'prod' ||
+    truthy(process.env.RENDER) || truthy(process.env.FORCE_PRODUCTION_PAYMENTS);
+}
+
+function allowDemoWalletCredit() {
+  return !isPaymentEnabled() && !isProductionRuntime() &&
+    (truthy(process.env.ALLOW_DEMO_WALLET_CREDIT) || truthy(process.env.ALLOW_DUMMY_TOPUP));
 }
 
 function assertPaymentsEnabled() {
@@ -65,6 +63,7 @@ function requirePaymentsEnabled(req, res, next) {
 module.exports = {
   isPaymentEnabled,
   allowDemoWalletCredit,
+  isProductionRuntime,
   assertPaymentsEnabled,
   requirePaymentsEnabled,
   PAYMENT_DISABLED_MESSAGE,

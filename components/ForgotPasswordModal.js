@@ -14,7 +14,6 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import CenterDialog from './CenterDialog';
 import { authService } from '../services/api';
 import { COLORS, FONTS, TEXT } from '../styles/theme';
-import { PAGE } from '../styles/pageTheme';
 
 const OTP_LEN = 6;
 
@@ -24,7 +23,7 @@ const CHANNELS = [
     id: 'email',
     label: 'Email',
     icon: 'email-outline',
-    color: '#00B368',
+    color: COLORS.purple,
     available: true,
     hint: 'OTP to your registered email',
   },
@@ -32,7 +31,7 @@ const CHANNELS = [
     id: 'whatsapp',
     label: 'WhatsApp',
     icon: 'whatsapp',
-    color: '#25D366',
+    color: COLORS.grayDim,
     available: false,
     hint: 'Coming soon',
   },
@@ -40,7 +39,7 @@ const CHANNELS = [
     id: 'sms',
     label: 'SMS',
     icon: 'message-text',
-    color: '#38BDF8',
+    color: COLORS.grayDim,
     available: false,
     hint: 'Coming soon',
   },
@@ -241,7 +240,7 @@ export default function ForgotPasswordModal({ visible, onClose, initialEmail = '
           <MaterialCommunityIcons
             name={step === 'done' ? 'check-bold' : step === 'otp' ? 'email-outline' : 'lock-reset'}
             size={30}
-            color={step === 'done' ? '#34D399' : channelMeta.color}
+            color={step === 'done' ? COLORS.success : COLORS.purple}
           />
         </View>
         <Text style={styles.title}>{title}</Text>
@@ -291,7 +290,7 @@ export default function ForgotPasswordModal({ visible, onClose, initialEmail = '
                     <MaterialCommunityIcons
                       name={item.icon}
                       size={20}
-                      color={locked ? PAGE.mutedDim : active ? item.color : PAGE.muted}
+                      color={locked ? COLORS.grayDim : active ? COLORS.purple : COLORS.gray}
                     />
                     <Text
                       style={[
@@ -378,7 +377,7 @@ export default function ForgotPasswordModal({ visible, onClose, initialEmail = '
                 <MaterialCommunityIcons
                   name={showPassword ? 'eye-off-outline' : 'eye-outline'}
                   size={20}
-                  color={PAGE.muted}
+                  color={COLORS.grayDim}
                 />
               </TouchableOpacity>
             </View>
@@ -436,16 +435,16 @@ const styles = StyleSheet.create({
     width: 64,
     height: 64,
     borderRadius: 32,
-    backgroundColor: 'rgba(0, 179, 104, 0.12)',
+    backgroundColor: COLORS.purpleSoft,
     borderWidth: 1,
-    borderColor: 'rgba(0, 179, 104, 0.35)',
+    borderColor: COLORS.borderDarkFocus,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 12,
   },
   iconWrapDone: {
-    backgroundColor: 'rgba(52, 211, 153, 0.12)',
-    borderColor: 'rgba(52, 211, 153, 0.35)',
+    backgroundColor: 'rgba(34, 197, 94, 0.12)',
+    borderColor: 'rgba(34, 197, 94, 0.4)',
   },
   title: {
     ...TEXT.h3,
@@ -463,10 +462,10 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   input: {
-    backgroundColor: PAGE.cardAlt,
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
     borderWidth: 1,
-    borderColor: PAGE.border,
-    borderRadius: 14,
+    borderColor: COLORS.borderDark,
+    borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 13,
     color: COLORS.white,
@@ -477,10 +476,10 @@ const styles = StyleSheet.create({
   inputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: PAGE.cardAlt,
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
     borderWidth: 1,
-    borderColor: PAGE.border,
-    borderRadius: 14,
+    borderColor: COLORS.borderDark,
+    borderRadius: 12,
     paddingHorizontal: 14,
     marginBottom: 10,
     minHeight: 52,
@@ -494,7 +493,7 @@ const styles = StyleSheet.create({
   },
   channelLabel: {
     ...TEXT.label,
-    color: PAGE.muted,
+    color: COLORS.gray,
     marginBottom: 8,
     marginTop: 4,
   },
@@ -506,10 +505,10 @@ const styles = StyleSheet.create({
   channelChip: {
     flex: 1,
     minHeight: 72,
-    borderRadius: 14,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: PAGE.border,
-    backgroundColor: PAGE.cardAlt,
+    borderColor: COLORS.borderDark,
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
@@ -517,8 +516,8 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   channelChipActive: {
-    borderColor: 'rgba(0, 179, 104, 0.7)',
-    backgroundColor: 'rgba(0, 179, 104, 0.16)',
+    borderColor: COLORS.borderDarkFocus,
+    backgroundColor: COLORS.purpleSoft,
   },
   channelChipLocked: {
     opacity: 0.72,
@@ -526,37 +525,37 @@ const styles = StyleSheet.create({
   channelText: {
     ...TEXT.labelSm,
     fontFamily: FONTS.bold,
-    color: PAGE.muted,
+    color: COLORS.grayDim,
     fontSize: 11,
   },
   channelTextActive: {
     color: COLORS.white,
   },
   channelTextLocked: {
-    color: PAGE.mutedDim,
+    color: COLORS.grayDim,
   },
   soonBadge: {
     marginTop: 2,
     fontSize: 9,
     fontFamily: FONTS.bold,
-    color: PAGE.gold,
+    color: COLORS.primary,
     letterSpacing: 0.6,
   },
   channelHint: {
     ...TEXT.caption,
-    color: PAGE.mutedDim,
+    color: COLORS.grayDim,
     textAlign: 'center',
     marginBottom: 12,
   },
   otpTarget: {
     ...TEXT.caption,
-    color: PAGE.muted,
+    color: COLORS.gray,
     textAlign: 'center',
     marginBottom: 12,
     marginTop: -4,
   },
   otpTargetEmail: {
-    color: PAGE.cyan,
+    color: COLORS.purple,
     fontFamily: FONTS.semiBold,
   },
   otpRow: {
@@ -574,18 +573,18 @@ const styles = StyleSheet.create({
     height: 52,
     borderRadius: 12,
     borderWidth: 1.5,
-    borderColor: PAGE.border,
-    backgroundColor: PAGE.cardAlt,
+    borderColor: COLORS.borderDark,
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   otpBoxFilled: {
-    borderColor: 'rgba(0, 179, 104, 0.55)',
-    backgroundColor: 'rgba(0, 179, 104, 0.14)',
+    borderColor: 'rgba(123, 97, 255, 0.55)',
+    backgroundColor: COLORS.purpleSoft,
   },
   otpBoxActive: {
-    borderColor: PAGE.cyan,
-    backgroundColor: 'rgba(79, 209, 197, 0.12)',
+    borderColor: COLORS.borderDarkFocus,
+    backgroundColor: COLORS.purpleGlow,
   },
   otpDigit: {
     fontFamily: FONTS.bold,
@@ -606,7 +605,7 @@ const styles = StyleSheet.create({
   },
   otpProgress: {
     ...TEXT.caption,
-    color: PAGE.mutedDim,
+    color: COLORS.grayDim,
     textAlign: 'center',
     marginBottom: 10,
     fontFamily: FONTS.semiBold,
@@ -614,25 +613,25 @@ const styles = StyleSheet.create({
   },
   error: {
     ...TEXT.label,
-    color: '#F87171',
+    color: COLORS.error,
     textAlign: 'center',
     marginBottom: 8,
   },
   debugHint: {
     ...TEXT.label,
-    color: PAGE.gold,
+    color: COLORS.primary,
     textAlign: 'center',
     marginBottom: 8,
   },
   primaryBtn: {
-    backgroundColor: PAGE.green,
-    borderRadius: 14,
-    minHeight: 52,
+    backgroundColor: COLORS.purple,
+    borderRadius: 12,
+    minHeight: 56,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 4,
   },
-  btnDisabled: { opacity: 0.7 },
+  btnDisabled: { opacity: 0.55 },
   primaryText: {
     ...TEXT.bodyMedium,
     fontFamily: FONTS.bold,
@@ -644,7 +643,7 @@ const styles = StyleSheet.create({
   },
   linkText: {
     ...TEXT.label,
-    color: PAGE.cyan,
+    color: COLORS.purple,
   },
   cancelBtn: {
     alignItems: 'center',
@@ -652,6 +651,6 @@ const styles = StyleSheet.create({
   },
   cancelText: {
     ...TEXT.body,
-    color: PAGE.muted,
+    color: COLORS.gray,
   },
 });

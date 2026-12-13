@@ -53,17 +53,17 @@ async function parseJsonResponse(response) {
   } catch {
     if (/ERR_NGROK_6030|multiple endpoints/i.test(text)) {
       throw new Error(
-        'Ngrok has two tunnels on the same URL. Stop extra ngrok windows and keep only one: ngrok http 5000'
+        'The API host has a tunnel/proxy conflict. Check EXPO_PUBLIC_API_URL and that only one backend tunnel is active.'
       );
     }
     if (/ngrok|You are about to visit/i.test(text)) {
       throw new Error(
-        'Ngrok blocked this request. Keep one ngrok tunnel running to port 5000, then try login again.'
+        'The API host returned an HTML interstitial instead of JSON. Set EXPO_PUBLIC_API_URL to https://api.nazora.tech/api and retry.'
       );
     }
     if (response.status === 404 && /not found/i.test(text)) {
       throw new Error(
-        'The API server is not running (Render returned Not Found). Open Render Dashboard, start sk-win-api, wait until it is Live, then try again.'
+        'The API server returned Not Found. Confirm EXPO_PUBLIC_API_URL is https://api.nazora.tech/api and that the Hostinger API is online.'
       );
     }
     throw new Error(
@@ -226,12 +226,12 @@ export const AuthProvider = ({ children }) => {
       const diag = getApiConfigDiagnostics();
       const aborted = error?.name === 'AbortError';
       const message = aborted
-        ? `Login timed out talking to ${apiUrl}. The Render API may be waking up — wait 1 minute and try again.`
+        ? `Login timed out talking to ${apiUrl}. Check that https://api.nazora.tech is online and try again.`
         : error.message?.includes('Network request failed') ||
             error.message?.includes('Failed to fetch')
           ? diag.isPrivate
             ? `Cannot reach server at ${apiUrl}. Start backend (npm run dev in /backend) and refresh.`
-            : `Cannot reach server at ${apiUrl}. Check internet, and that sk-win-api is Live on Render.`
+            : `Cannot reach server at ${apiUrl}. Check internet and that the Hostinger API (api.nazora.tech) is online.`
           : error.message || 'Login failed';
       return { success: false, error: message };
     }
@@ -321,7 +321,7 @@ export const AuthProvider = ({ children }) => {
           return {
             success: false,
             error:
-              'Google sign-in API is not deployed on this server. Redeploy the backend to Render and set GOOGLE_* environment variables.',
+              'Google sign-in API is not configured on this server. Set GOOGLE_* environment variables on the Hostinger API and restart.',
             status: 404,
             code: data.code,
           };
@@ -358,7 +358,7 @@ export const AuthProvider = ({ children }) => {
             error.message?.includes('Failed to fetch')
           ? diag.isPrivate
             ? `Cannot reach server at ${apiUrl}. Start backend and try again.`
-            : `Cannot reach server at ${apiUrl}. Check internet / ngrok.`
+            : `Cannot reach server at ${apiUrl}. Check internet and that the API is online.`
           : error.message || 'Google sign-in failed';
       return { success: false, error: message };
     }

@@ -101,37 +101,22 @@ describe('Phase 4 — wallet safety & payment idempotency', () => {
     );
   });
 
-  it('ZapUPI wallet credit is idempotent under callback replay', async () => {
+  it('verified ZapUPI credit requires a replica set even in demo mode', async () => {
     const { user } = await createUser({ balance: 0, username: 'zap_user' });
     const order = await PaymentOrder.create({
-      orderId: `ORD_TEST_${Date.now()}`,
-      userId: user._id,
-      amount: 250,
-      purpose: 'wallet_topup',
-      status: 'SUCCESS',
-      walletCredited: false,
+      orderId: 'STANDALONE_WALLET_FIXTURE', userId: user._id, amount: 250,
+      status: 'SUCCESS', providerVerifiedAt: new Date(), zapupiTxnId: 'STANDALONE_FIXTURE',
     });
-
-    const first = await creditWalletForPaymentOrder(order, { source: 'webhook' });
-    assert.equal(first.credited, true);
-    assert.equal((await User.findById(user._id)).wallet.balance, 250);
-
-    const replay = await creditWalletForPaymentOrder(order, { source: 'webhook' });
-    assert.equal(replay.credited, false);
-    assert.equal(replay.reason, 'ALREADY_CREDITED');
-    assert.equal((await User.findById(user._id)).wallet.balance, 250);
-
-    const concurrent = await Promise.all([
-      creditWalletForPaymentOrder(order, { source: 'webhook' }),
-      creditWalletForPaymentOrder(order, { source: 'poll' }),
-    ]);
-    assert.ok(concurrent.every((r) => r.credited === false));
-    assert.equal((await User.findById(user._id)).wallet.balance, 250);
-    assert.equal(
-      await WalletTransaction.countDocuments({
-        transactionId: `ZAP_${order.orderId}`,
-      }),
-      1
-    );
+    const disabled = await creditWalletForPaymentOrder(order);
+    assert.equal(disabled.reason, 'PAYMENT_DISABLED');
+    process.env.PAYMENT_ENABLED = 'true';
+    try {
+      const credit = await creditWalletForPaymentOrder(order);
+      assert.equal(credit.reason, 'TRANSACTIONS_REQUIRED');
+      assert.equal((await User.findById(user._id)).wallet.balance, 0);
+      assert.equal(await WalletTransaction.countDocuments({ paymentOrderId: order._id }), 0);
+    } finally {
+      process.env.PAYMENT_ENABLED = 'false';
+    }
   });
 });

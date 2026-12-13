@@ -1,8 +1,21 @@
 import { getApiOrigin, isPrivateOrLocalHost } from './apiConfig';
 
+/** Retired Render API / media hosts — rewrite /uploads to the live API origin. */
+const STALE_MEDIA_HOST =
+  /^(sk-win-api\.onrender\.com|sk-win-media\.onrender\.com)$/i;
+
+function shouldRewriteHost(hostname, pathname) {
+  if (!hostname) return false;
+  if (isPrivateOrLocalHost(hostname)) return true;
+  if (STALE_MEDIA_HOST.test(hostname)) return true;
+  // Any old onrender upload URL should follow the current API host.
+  if (hostname.endsWith('.onrender.com') && /^\/uploads\//i.test(pathname || '')) return true;
+  return false;
+}
+
 /**
  * Turn relative /uploads paths into absolute URLs using the configured API origin.
- * Rewrites localhost and private LAN hosts from stored DB URLs to the public API origin.
+ * Rewrites localhost, private LAN, and stale Render hosts from stored DB URLs.
  */
 export function resolveMediaUrl(url) {
   if (!url || typeof url !== 'string') return '';
@@ -14,7 +27,7 @@ export function resolveMediaUrl(url) {
     if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
       const parsed = new URL(trimmed);
 
-      if (isPrivateOrLocalHost(parsed.hostname)) {
+      if (shouldRewriteHost(parsed.hostname, parsed.pathname)) {
         const apiParsed = new URL(apiOrigin.startsWith('http') ? apiOrigin : `https://${apiOrigin}`);
         parsed.protocol = apiParsed.protocol;
         parsed.hostname = apiParsed.hostname;

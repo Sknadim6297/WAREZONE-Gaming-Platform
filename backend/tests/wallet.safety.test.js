@@ -44,10 +44,12 @@ describe('Wallet and room safety', () => {
     assert.equal(allowDemoWalletCredit(), false);
   });
 
-  it('allowDemoWalletCredit is true in test env', () => {
+  it('allowDemoWalletCredit requires an explicit opt-in in test env', () => {
     process.env.PAYMENT_ENABLED = 'false';
     process.env.NODE_ENV = 'test';
     delete process.env.ALLOW_DEMO_WALLET_CREDIT;
+    assert.equal(allowDemoWalletCredit(), false);
+    process.env.ALLOW_DEMO_WALLET_CREDIT = 'true';
     assert.equal(allowDemoWalletCredit(), true);
   });
 

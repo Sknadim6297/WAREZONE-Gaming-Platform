@@ -17,7 +17,7 @@
     "production": {
       "env": {
         "NODE_ENV": "production",
-        "EXPO_PUBLIC_API_URL": "https://sk-win-api.onrender.com/api",
+        "EXPO_PUBLIC_API_URL": "https://api.nazora.tech/api",
         "EXPO_PUBLIC_APP_NAME": "WAREZONE Tournament",
         "EXPO_PUBLIC_PAYMENT_ENABLED": "false",
         "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "188535028372-q5ure3if58qkkrhgeimgrhoo5td7e9gs.apps.googleusercontent.com",
@@ -35,7 +35,7 @@
     "preview": {
       "env": {
         "NODE_ENV": "production",
-        "EXPO_PUBLIC_API_URL": "https://sk-win-api.onrender.com/api",
+        "EXPO_PUBLIC_API_URL": "https://api.nazora.tech/api",
         "EXPO_PUBLIC_APP_NAME": "WAREZONE Tournament",
         "EXPO_PUBLIC_PAYMENT_ENABLED": "false",
         "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "188535028372-q5ure3if58qkkrhgeimgrhoo5td7e9gs.apps.googleusercontent.com",

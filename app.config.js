@@ -54,7 +54,7 @@ module.exports = ({ config }) => ({
     ...(config.android || {}),
     adaptiveIcon: {
       ...(config.android?.adaptiveIcon || {}),
-      foregroundImage: './assets/logo/WAREZONE_LOGO.png',
+      foregroundImage: './assets/logo/WAREZONE_ADAPTIVE_FOREGROUND.png',
       backgroundColor: splashBg,
     },
     ...(googleAndroidScheme

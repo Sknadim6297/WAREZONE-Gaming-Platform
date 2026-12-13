@@ -14,7 +14,7 @@ const {
   WITHDRAW_DISABLED_MESSAGE,
 } = require('../config/payments');
 const {
-  assertTransactionsForRealMoney,
+  runInTransactionIfSupported,
   TRANSACTIONS_REQUIRED_CODE,
 } = require('../services/mongoTxn');
 const router = express.Router();
@@ -144,76 +144,37 @@ router.post('/withdraw', authMiddleware, async (req, res) => {
       });
     }
 
-    try {
-      await assertTransactionsForRealMoney();
-    } catch (txnErr) {
-      if (txnErr.code === TRANSACTIONS_REQUIRED_CODE) {
-        return res.status(503).json({
-          success: false,
-          code: TRANSACTIONS_REQUIRED_CODE,
-          message: txnErr.message,
-        });
-      }
-      throw txnErr;
+    const input = String(req.body?.amount ?? '');
+    const amountNum = Number(input);
+    if (!/^\d+(?:\.\d{1,2})?$/.test(input) || !Number.isSafeInteger(Math.round(amountNum * 100)) ||
+        amountNum < 25) {
+      return res.status(400).json({ success: false, message: 'Enter a valid withdrawal amount of at least 25 INR.' });
     }
 
-    const { amount, bankDetails } = req.body;
-
-    // Validate amount
-    const amountNum = parseFloat(amount);
-    if (!amount || isNaN(amountNum) || amountNum <= 0) {
-      return res.status(400).json({ success: false, message: 'Invalid amount' });
+    const { result } = await runInTransactionIfSupported(async (session) => {
+      const user = await User.findOneAndUpdate({
+        _id: req.userId,
+        $expr: { $gte: [{ $subtract: [
+          { $ifNull: ['$wallet.balance', 0] }, { $ifNull: ['$wallet.frozenBalance', 0] },
+        ] }, amountNum] },
+      }, { $inc: { 'wallet.balance': -amountNum, 'wallet.totalWithdrawn': amountNum } },
+      { new: true, session });
+      if (!user) return null;
+      const [transaction] = await WalletTransaction.create([{
+        userId: req.userId, type: 'withdraw', amount: amountNum,
+        description: 'Wallet withdrawal', status: 'pending',
+      }], { session });
+      return { user, transaction };
+    }, { requireTransaction: true });
+    if (!result) {
+      return res.status(400).json({ success: false, code: 'FROZEN_BALANCE',
+        message: 'Insufficient withdrawable balance.' });
     }
-
-    if (amountNum < 25) {
-      return res.status(400).json({ success: false, message: 'Minimum withdrawal amount is ₹25' });
-    }
-
-    const user = await User.findById(req.userId);
-    if (!user) {
-      return res.status(401).json({
-        success: false,
-        message: 'Session expired — please log in again',
-        code: 'USER_NOT_FOUND',
-      });
-    }
-
-    if (user.wallet.balance < amountNum) {
-      return res.status(400).json({ success: false, message: 'Insufficient real balance. Bonus balance cannot be withdrawn.' });
-    }
-
-    const frozen = Number(user.wallet.frozenBalance) || 0;
-    const available = Math.max(0, (user.wallet.balance || 0) - frozen);
-    if (amountNum > available) {
-      return res.status(400).json({
-        success: false,
-        message: `Insufficient withdrawable balance. ₹${frozen} is frozen. Available: ₹${available}.`,
-        code: 'FROZEN_BALANCE',
-        frozen,
-        available,
-      });
-    }
-
-    // Create transaction
-    const transaction = new WalletTransaction({
-      userId: req.userId,
-      type: 'withdraw',
-      amount: amountNum,
-      description: 'Wallet withdrawal',
-      status: 'pending',
-    });
-
-    await transaction.save();
-
+    const { user, transaction } = result;
     await notifyWalletDebited(req.userId, amountNum, {
       eventKey: buildEventKey(['wallet_withdraw', transaction._id]),
-      description: `₹${amountNum} has been deducted from your wallet.`,
+      description: 'A withdrawal has been deducted from your wallet.',
     }).catch(() => {});
-
-    // Update wallet
-    user.wallet.balance -= amountNum;
-    user.wallet.totalWithdrawn += amountNum;
-    await user.save();
 
     res.json({
       success: true,
@@ -222,7 +183,10 @@ router.post('/withdraw', authMiddleware, async (req, res) => {
       transaction,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Withdrawal failed: ' + error.message });
+    if (error.code === TRANSACTIONS_REQUIRED_CODE) {
+      return res.status(503).json({ success: false, code: error.code, message: error.message });
+    }
+    res.status(500).json({ success: false, message: 'Withdrawal failed.' });
   }
 });
 

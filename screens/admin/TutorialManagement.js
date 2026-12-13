@@ -142,7 +142,7 @@ const TutorialManagement = ({ navigation }) => {
         file: asset.file,
         fileName: asset.fileName || asset.name,
       });
-      setForm((prev) => ({ ...prev, thumbnail: uploadResult.url }));
+      setForm((prev) => ({ ...prev, thumbnail: uploadResult.path || uploadResult.url }));
       showToast('Thumbnail uploaded', 'success');
     } catch (error) {
       showToast(error.message || 'Failed to upload thumbnail', 'error');

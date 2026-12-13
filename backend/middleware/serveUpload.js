@@ -1,44 +1,87 @@
-const fs = require('fs');
-const path = require('path');
-const { uploadsDir } = require('../utils/uploadsDir');
+const express = require('express');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 const UploadedFile = require('../models/UploadedFile');
+const { uploadsDir } = require('../utils/uploadsDir');
+const { mediaOrigin } = require('../config/media');
+const { sanitizeImage, ImageError, MAX_BYTES, waitForImageSlot } = require('../services/imageUpload');
 
-const SAFE_NAME = /^[a-zA-Z0-9._-]+$/;
+const IMAGE_NAME = /^img_(?:[0-9]{1,16}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.(?:jpe?g|png|webp|gif)$/i;
+const IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 
-/**
- * Serve /uploads/:filename from disk, then MongoDB (rehydrate disk when found).
- * Survives Render redeploys where the filesystem is wiped.
- */
-async function serveUpload(req, res, next) {
+function mediaHeaders(req, res, next) {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox; frame-ancestors 'none'",
+    'Cross-Origin-Resource-Policy': 'cross-origin',
+    'Access-Control-Allow-Origin': '*',
+    'Referrer-Policy': 'no-referrer',
+    'X-Frame-Options': 'DENY',
+    'Cache-Control': 'no-store',
+  });
+  next();
+}
+
+async function readLegacyFile(filename) {
+  const file = path.join(uploadsDir, filename);
   try {
-    const filename = path.basename(String(req.params.filename || ''));
-    if (!filename || !SAFE_NAME.test(filename)) {
-      return res.status(404).json({ error: 'File not found' });
-    }
-
-    const filePath = path.join(uploadsDir, filename);
-    if (fs.existsSync(filePath)) {
-      return res.sendFile(filePath);
-    }
-
-    const doc = await UploadedFile.findOne({ filename }).lean();
-    if (!doc?.data) {
-      return res.status(404).json({ error: 'File not found' });
-    }
-
-    const buffer = Buffer.isBuffer(doc.data) ? doc.data : Buffer.from(doc.data);
-    try {
-      fs.writeFileSync(filePath, buffer);
-    } catch {
-      // Disk may be read-only; still serve from memory
-    }
-
-    res.setHeader('Content-Type', doc.mimetype || 'application/octet-stream');
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-    return res.send(buffer);
-  } catch (err) {
-    return next(err);
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.size > MAX_BYTES) return null;
+    return await fs.readFile(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
   }
 }
 
-module.exports = { serveUpload };
+async function serveUpload(req, res, next) {
+  const { filename } = req.params;
+  const release = await waitForImageSlot();
+  if (!release) return res.status(503).end();
+  try {
+    if (res.destroyed) return;
+    const record = await UploadedFile.findOne({ filename });
+    if (record?.sanitized && IMAGE_MIME.has(record.mimetype) && record.data?.length <= MAX_BYTES) {
+      res.set('Cache-Control', 'public, max-age=31536000, immutable');
+      return res.type(record.mimetype).send(record.data);
+    }
+
+    const data = record?.data || await readLegacyFile(filename);
+    if (!data) return res.status(404).end();
+    const image = await sanitizeImage(data, { legacy: true });
+    res.set('Cache-Control', 'public, max-age=300');
+    return res.type(image.mime).send(image.data);
+  } catch (error) {
+    if (error instanceof ImageError) return res.status(404).end();
+    return next(error);
+  } finally {
+    release();
+  }
+}
+
+function createMediaRouter({ redirectToMedia = false } = {}) {
+  const router = express.Router();
+  router.use(mediaHeaders);
+  router.get('/:filename', (req, res, next) => {
+    if (!IMAGE_NAME.test(req.params.filename)) return res.status(404).end();
+    if (redirectToMedia) {
+      let origin;
+      try {
+        origin = mediaOrigin();
+      } catch {
+        return res.status(503).end();
+      }
+      if (origin) return res.status(302).location(`${origin}/uploads/${req.params.filename}`).end();
+    }
+    return serveUpload(req, res, next);
+  });
+  router.use((req, res) => res.status(404).end());
+  router.use((error, req, res, next) => {
+    if (error instanceof URIError) return res.status(404).end();
+    console.error('Media read failed:', error.name);
+    res.status(503).end();
+  });
+  return router;
+}
+
+module.exports = { createMediaRouter, mediaHeaders };

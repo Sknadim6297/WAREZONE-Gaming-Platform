@@ -111,8 +111,7 @@ function isApiRequest(url) {
   return (
     u.includes('/api/') ||
     u.includes('/uploads/') ||
-    u.includes('api.nazora.tech') ||
-    u.includes('sk-win-api.onrender.com')
+    u.includes('api.nazora.tech')
   );
 }
 

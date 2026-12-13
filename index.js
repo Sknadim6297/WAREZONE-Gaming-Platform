@@ -1,37 +1,50 @@
 import './utils/silenceExpoGoLogs';
 import 'react-native-gesture-handler';
 import 'react-native-reanimated';
-import * as ReactNativeScreens from 'react-native-screens';
 import { Platform, UIManager } from 'react-native';
 import Constants from 'expo-constants';
+import { enableFreeze, enableScreens } from 'react-native-screens';
 import * as SplashScreen from 'expo-splash-screen';
 import * as SystemUI from 'expo-system-ui';
 import { registerRootComponent } from 'expo';
 
-import App from './App';
 import { BRAND_COLORS } from './constants/branding';
 
-if (__DEV__) {
-  const hasScreenContainerConfig =
-    typeof UIManager.hasViewManagerConfig === 'function'
-      ? UIManager.hasViewManagerConfig('RNSScreenContainer')
-      : null;
-  console.info('[Native Screens Runtime]', {
-    executionEnvironment: Constants.executionEnvironment,
-    appOwnership: Constants.appOwnership,
-    expoVersion: Constants.expoVersion,
-    sdkVersion: Constants.expoConfig?.sdkVersion,
-    reactNativeVersion: Platform.constants.reactNativeVersion,
-    screensEnabled: ReactNativeScreens.screensEnabled(),
-    hasRNSScreenContainer: hasScreenContainerConfig,
-    stackDetachInactiveScreens: Platform.OS !== 'web',
-  });
+// Prefer JS screens unless BOTH RNSScreen + RNSScreenContainer are linked.
+// Missing either → "View config not found for component RNSScreenContainer".
+const isExpoGo =
+  Constants.appOwnership === 'expo' ||
+  Constants.executionEnvironment === 'storeClient';
+const viewConfig = (name) => {
+  try {
+    return (
+      typeof UIManager.getViewManagerConfig === 'function' &&
+      !!UIManager.getViewManagerConfig(name)
+    );
+  } catch {
+    return false;
+  }
+};
+const hasNativeScreens =
+  Platform.OS !== 'web' &&
+  viewConfig('RNSScreen') &&
+  viewConfig('RNSScreenContainer');
+
+if (Platform.OS === 'web' || isExpoGo || !hasNativeScreens) {
+  enableScreens(false);
+  enableFreeze(false);
+} else {
+  enableScreens(true);
 }
+
+// Import App only after screens flags are set (still after static imports resolve).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const App = require('./App').default;
 
 // Run before React mounts so the window matches the splash/loading screen.
 SplashScreen.preventAutoHideAsync().catch(() => {});
 // setOptions is unsupported in Expo Go — skip to avoid the console warning
-if (Constants.appOwnership !== 'expo') {
+if (!isExpoGo) {
   try {
     SplashScreen.setOptions({ fade: true, duration: 280 });
   } catch (_) {

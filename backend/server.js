@@ -1,12 +1,17 @@
-require('dotenv').config({
-  path: require('path').join(__dirname, '.env'),
-  override: true,
-});
+// Platform-injected values take precedence over the local environment file.
+if (process.env.NODE_ENV !== 'test') {
+  require('dotenv').config({ path: require('node:path').join(__dirname, '.env') });
+}
 const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
+
+if (process.env.NODE_ENV === 'development' && process.env.USE_MEMORY_MONGO === '1') {
+  const uriFile = path.join(__dirname, '.dev-memory-mongo-uri');
+  if (fs.existsSync(uriFile)) process.env.MONGODB_URI = fs.readFileSync(uriFile, 'utf8').trim();
+}
 const cron = require('node-cron');
 const authRoutes = require('./routes/auth');
 const userRoutes = require('./routes/users');
@@ -47,19 +52,22 @@ if (process.env.TRUST_PROXY === '1' || process.env.RENDER) {
   app.set('trust proxy', 1);
 }
 
+const { createMediaRouter } = require('./middleware/serveUpload');
+app.use('/uploads', createMediaRouter({ redirectToMedia: true }));
+
 app.use(
   cors({
     origin: true,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    // Must allow custom headers used by the web/app client (ngrok interstitial bypass)
     allowedHeaders: [
       'Content-Type',
       'Authorization',
-      'ngrok-skip-browser-warning',
-      'Ngrok-Skip-Browser-Warning',
       'Accept',
       'X-Requested-With',
+      // Legacy clients may still send these; harmless on non-ngrok hosts.
+      'ngrok-skip-browser-warning',
+      'Ngrok-Skip-Browser-Warning',
     ],
   })
 );
@@ -76,11 +84,6 @@ app.use((req, res, next) => {
   if (type.includes('multipart/form-data')) return next();
   express.json({ limit: '2mb' })(req, res, next);
 });
-const { uploadsDir } = require('./utils/uploadsDir');
-const { serveUpload } = require('./middleware/serveUpload');
-// Disk cache first (express.static), then MongoDB fallback for post-deploy survival
-app.use('/uploads', express.static(uploadsDir));
-app.get('/uploads/:filename', serveUpload);
 
 const WEBSITE_DIST = path.join(__dirname, '..', 'website', 'dist');
 const WEBSITE_INDEX = path.join(WEBSITE_DIST, 'index.html');
@@ -90,8 +93,11 @@ const isWebsiteReady = () => SERVE_WEBSITE && fs.existsSync(WEBSITE_INDEX);
 const frontendUrl = () =>
   String(process.env.FRONTEND_URL || process.env.WEBSITE_URL || '').replace(/\/$/, '');
 
-// Single brand logo (API + website OG)
-const BRAND_LOGO_PATH = path.join(__dirname, '..', 'assets', 'logo', 'WAREZONE_LOGO.png');
+// Single brand logo (API + website OG) — works in monorepo and Hostinger package layout
+const BRAND_LOGO_PATH = [
+  path.join(__dirname, 'assets', 'logo', 'WAREZONE_LOGO.png'),
+  path.join(__dirname, '..', 'assets', 'logo', 'WAREZONE_LOGO.png'),
+].find((p) => fs.existsSync(p)) || path.join(__dirname, 'assets', 'logo', 'WAREZONE_LOGO.png');
 app.get(['/brand/logo.png', '/download/logo.png'], (req, res) => {
   res.sendFile(BRAND_LOGO_PATH, (err) => {
     if (err) {
@@ -360,77 +366,151 @@ async function connectDatabase() {
   }
 }
 
-async function startServer() {
+let httpServer = null;
+let mongoConnectStarted = false;
+let backgroundJobsStarted = false;
+
+function logPaymentMode() {
+  const paymentsOn = String(process.env.PAYMENT_ENABLED || '').trim().toLowerCase();
+  const zapOn = String(process.env.ZAPUPI_ENABLED || '').trim().toLowerCase();
+  const gatewayLive = paymentsOn === 'true' && zapOn === 'true';
+  console.log(
+    gatewayLive
+      ? 'Payments: ZapUPI ON'
+      : 'Payments: OFF (PAYMENT_ENABLED/ZAPUPI_ENABLED not both true)'
+  );
+}
+
+function backgroundJobsEnabled() {
+  const raw = String(process.env.ENABLE_BACKGROUND_JOBS ?? 'true').trim().toLowerCase();
+  return !(raw === 'false' || raw === '0' || raw === 'off' || raw === 'no');
+}
+
+function startBackgroundJobsOnce() {
+  if (backgroundJobsStarted) return;
+  backgroundJobsStarted = true;
+  if (!backgroundJobsEnabled()) {
+    console.log('[boot] Background jobs DISABLED (ENABLE_BACKGROUND_JOBS=false) — API-only / rollback mode');
+    return;
+  }
   try {
-    console.log('Connecting to MongoDB...');
-    console.log('URI:', MONGODB_URI.replace(/\/\/([^:]+):([^@]+)@/, '//***:***@'));
-    await connectDatabase();
-
-    app.listen(PORT, '0.0.0.0', () => {
-      console.log(`Server running on http://0.0.0.0:${PORT}`);
-      console.log(`Health check: http://localhost:${PORT}/api/health`);
-      console.log(`Admin panel: http://localhost:${PORT}/admin`);
-      const site = frontendUrl();
-      console.log(
-        isWebsiteReady()
-          ? `WAREZONE website (bundled): http://localhost:${PORT}/`
-          : site
-            ? `WAREZONE website (frontend): ${site}`
-            : 'WAREZONE website: deploy website/ to sk-win-web (or set FRONTEND_URL + SERVE_WEBSITE=true)'
-      );
-      console.log(
-        site
-          ? `APK download (website): ${site}/download`
-          : 'APK download: set FRONTEND_URL so /download redirects to the website'
-      );
-      if (process.env.PUBLIC_BASE_URL) {
-        console.log(`Public base URL (for uploads/images): ${process.env.PUBLIC_BASE_URL}`);
-      } else {
-        console.log(
-          'Tip: set PUBLIC_BASE_URL=http://YOUR_LAN_IP:5000 in backend/.env so phone can load uploaded images'
-        );
+    initFcm();
+    startDailyAutoMatchJob();
+    cron.schedule('* * * * *', async () => {
+      if (!isDbReady()) return;
+      try {
+        await runTournamentNotifier();
+      } catch (error) {
+        console.error('Tournament notifier error:', error.message);
       }
-      const paymentsOn = String(process.env.PAYMENT_ENABLED || '').trim().toLowerCase();
-      const zapOn = String(process.env.ZAPUPI_ENABLED || '').trim().toLowerCase();
-      const gatewayLive = paymentsOn === 'true' && zapOn === 'true';
-      console.log(
-        gatewayLive
-          ? 'Payments: ZapUPI ON'
-          : 'Payments: OFF (testing coins — Add Money credits wallet directly)'
-      );
-      initFcm();
-      startDailyAutoMatchJob();
-
-      cron.schedule('* * * * *', async () => {
-        if (!isDbReady()) return;
-        try {
-          await runTournamentNotifier();
-        } catch (error) {
-          console.error('Tournament notifier error:', error.message);
+      try {
+        const payoutResult = await processDuePayouts();
+        if (payoutResult.processed > 0) {
+          console.log(`[Payouts] Auto-credited ${payoutResult.processed} due payout(s)`);
         }
-        try {
-          const payoutResult = await processDuePayouts();
-          if (payoutResult.processed > 0) {
-            console.log(`[Payouts] Auto-credited ${payoutResult.processed} due payout(s)`);
-          }
-        } catch (error) {
-          console.error('Due payout processor error:', error.message);
-        }
-      });
+      } catch (error) {
+        console.error('Due payout processor error:', error.message);
+      }
     });
   } catch (err) {
-    console.error('\n❌ MongoDB connection failed:', err.message);
-    console.error('\nFix options:');
-    console.error('  1) Install MongoDB Community & start the service, OR');
-    console.error('  2) Use Docker: docker run -d -p 27017:27017 --name sk-mongo mongo:7');
-    console.error('  3) Use MongoDB Atlas (free) and set MONGODB_URI in backend/.env');
-    console.error('     Example: mongodb+srv://user:pass@cluster.mongodb.net/sk-win\n');
-    process.exit(1);
+    console.error('[boot] background jobs failed to start:', err.message);
   }
+}
+
+/**
+ * Connect MongoDB in the background AFTER listen().
+ * Never block Hostinger's 3s listen() deadline on Atlas/network latency.
+ */
+function connectDatabaseInBackground() {
+  if (mongoConnectStarted) return;
+  mongoConnectStarted = true;
+  console.log('[boot] MongoDB connecting (async)...');
+  console.log('[boot] MongoDB URI:', MONGODB_URI.replace(/\/\/([^:]+):([^@]+)@/, '//***:***@'));
+  connectDatabase()
+    .then(() => {
+      console.log('[boot] MongoDB ready');
+      startBackgroundJobsOnce();
+    })
+    .catch((err) => {
+      console.error('[boot] MongoDB connection failed (HTTP still listening):', err.message);
+      console.error('[boot] Fix MONGODB_URI / Atlas network access; health will stay DEGRADED until connected.');
+      // Retry periodically so a late Atlas allowlist does not require process restart.
+      setTimeout(() => {
+        mongoConnectStarted = false;
+        connectDatabaseInBackground();
+      }, 10000);
+    });
+}
+
+/**
+ * Boot HTTP server exactly once.
+ * CRITICAL for Hostinger: call app.listen() synchronously before any await/MongoDB.
+ * Uses process.env.PORT and binds 0.0.0.0 for reverse-proxy hosting.
+ */
+function startServer() {
+  if (httpServer) {
+    console.log('[boot] startServer() skipped — already listening');
+    return httpServer;
+  }
+
+  console.log(`[boot] before app.listen() port=${PORT} host=0.0.0.0`);
+  httpServer = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`[boot] after app.listen() — listening on 0.0.0.0:${PORT}`);
+    console.log(`Health check: http://localhost:${PORT}/api/health`);
+    console.log(`Admin panel: http://localhost:${PORT}/admin`);
+    const site = frontendUrl();
+    console.log(
+      isWebsiteReady()
+        ? `WAREZONE website (bundled): http://localhost:${PORT}/`
+        : site
+          ? `WAREZONE website (frontend): ${site}`
+          : 'WAREZONE website: deploy website/ to sk-win-web (or set FRONTEND_URL + SERVE_WEBSITE=true)'
+    );
+    console.log(
+      site
+        ? `APK download (website): ${site}/download`
+        : 'APK download: set FRONTEND_URL so /download redirects to the website'
+    );
+    if (process.env.PUBLIC_BASE_URL) {
+      console.log(`Public base URL (for uploads/images): ${process.env.PUBLIC_BASE_URL}`);
+    }
+    logPaymentMode();
+  });
+
+  httpServer.on('error', (err) => {
+    console.error('[boot] HTTP server error:', err.message);
+    httpServer = null;
+  });
+
+  // MongoDB after listen — required by Hostinger "listen within 3 seconds" watchdog.
+  connectDatabaseInBackground();
+
+  return httpServer;
 }
 
 mongoose.connection.on('disconnected', () => {
   console.warn('MongoDB disconnected');
 });
 
-startServer();
+/**
+ * Auto-start only for direct `node server.js` / Render (require.main === module).
+ * Hostinger must use app.js, which always calls startServer() with no guards.
+ * Jest / SKIP_SERVER_START → never auto-start (tests import { app } only).
+ */
+function shouldAutoStartServer() {
+  if (
+    process.env.SKIP_SERVER_START === '1' ||
+    process.env.SKIP_SERVER_START === 'true' ||
+    process.env.NODE_ENV === 'test' ||
+    process.env.JEST_WORKER_ID != null
+  ) {
+    return false;
+  }
+  return require.main === module;
+}
+
+if (shouldAutoStartServer()) {
+  startServer();
+}
+
+module.exports = { app, startServer, isDbReady, shouldAutoStartServer };

@@ -78,7 +78,7 @@ export default function SliderManagement({ navigation }) {
         file: asset.file,
         fileName: asset.fileName || asset.name,
       });
-      setForm((p) => ({ ...p, image: upload.url || upload.path }));
+      setForm((p) => ({ ...p, image: upload.path || upload.url }));
       showToast('Banner image uploaded', 'success');
     } catch (e) {
       showToast(e.message || 'Upload failed');

@@ -726,7 +726,7 @@ const TournamentManagement = ({ navigation }) => {
         file: asset.file,
         fileName: asset.fileName || asset.name,
       });
-      setForm((prev) => ({ ...prev, bannerImage: uploadResult.url }));
+      setForm((prev) => ({ ...prev, bannerImage: uploadResult.path || uploadResult.url }));
       showToast('Banner image uploaded', 'success');
     } catch (error) {
       showToast(error.message || 'Failed to upload banner', 'error');
@@ -756,7 +756,7 @@ const TournamentManagement = ({ navigation }) => {
         file: asset.file,
         fileName: asset.fileName || asset.name,
       });
-      setResultScreenshotUrl(uploadResult.url);
+      setResultScreenshotUrl(uploadResult.path || uploadResult.url);
       showToast('Result screenshot uploaded', 'success');
     } catch (error) {
       showToast(error.message || 'Failed to upload screenshot', 'error');

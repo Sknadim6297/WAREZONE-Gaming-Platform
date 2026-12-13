@@ -7,10 +7,6 @@
 const stores = new Map(); // name -> Map(key -> { count, windowStart })
 
 function clientIp(req) {
-  const xf = req.headers['x-forwarded-for'];
-  if (typeof xf === 'string' && xf.trim()) {
-    return xf.split(',')[0].trim();
-  }
   return (
     req.ip ||
     req.connection?.remoteAddress ||
@@ -52,11 +48,18 @@ function createRateLimiter(options = {}) {
       const ip = clientIp(req);
       const extra = String(keyFn(req) || '')
         .trim()
-        .toLowerCase();
+        .toLowerCase()
+        .slice(0, 256);
       const key = extra ? `${ip}|${extra}` : `ip:${ip}`;
 
       const store = getStore(name);
       const now = Date.now();
+      if (store.size >= 10000 && !store.has(key)) {
+        for (const [storedKey, value] of store) {
+          if (now - value.windowStart >= windowMs) store.delete(storedKey);
+        }
+        if (store.size >= 10000) return res.status(429).json({ code: 'RATE_LIMITED' });
+      }
       let entry = store.get(key);
 
       if (!entry || now - entry.windowStart >= windowMs) {

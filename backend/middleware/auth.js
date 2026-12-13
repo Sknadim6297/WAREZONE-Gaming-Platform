@@ -1,9 +1,6 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
-
-function getJwtSecret() {
-  return process.env.JWT_SECRET || 'your-secret-key';
-}
+const { getJwtSecret } = require('../config/jwt');
 
 const authMiddleware = async (req, res, next) => {
   try {
@@ -13,18 +10,7 @@ const authMiddleware = async (req, res, next) => {
       return res.status(401).json({ error: 'No token provided' });
     }
 
-    const JWT_SECRET = getJwtSecret();
-    if (
-      process.env.NODE_ENV === 'production' &&
-      (!process.env.JWT_SECRET ||
-        process.env.JWT_SECRET === 'your-secret-key' ||
-        process.env.JWT_SECRET === 'your_super_secret_jwt_key_change_this')
-    ) {
-      console.error('[auth] Refusing tokens: JWT_SECRET is missing or insecure in production');
-      return res.status(500).json({ error: 'Server auth misconfigured' });
-    }
-
-    const decoded = jwt.verify(token, JWT_SECRET);
+    const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] });
     const user = await User.findById(decoded.userId).select('_id role status authVersion');
     if (!user) {
       return res.status(401).json({ error: 'Session expired. Please sign in again.' });
@@ -33,9 +19,14 @@ const authMiddleware = async (req, res, next) => {
       return res.status(403).json({ error: 'Account is not active' });
     }
 
-    // Best-effort JWT invalidation for admin sessions after password reset.
-    // Older tokens won't have `v`, so we keep them valid until the next admin login.
-    if (user.role === 'admin' && decoded.v !== undefined && decoded.v !== user.authVersion) {
+    // Invalidate sessions after password reset for all roles (JWT carries authVersion as `v`).
+    // Tokens minted before authVersion existed have no `v` — reject them once authVersion > 0.
+    const currentVersion = Number(user.authVersion) || 0;
+    if (decoded.v === undefined) {
+      if (currentVersion > 0) {
+        return res.status(401).json({ error: 'Session expired. Please sign in again.' });
+      }
+    } else if (Number(decoded.v) !== currentVersion) {
       return res.status(401).json({ error: 'Session expired. Please sign in again.' });
     }
 
@@ -44,6 +35,9 @@ const authMiddleware = async (req, res, next) => {
     req.user = user;
     next();
   } catch (error) {
+    if (error && error.code === 'JWT_SECRET_REQUIRED') {
+      return res.status(500).json({ error: 'Server auth configuration error' });
+    }
     res.status(401).json({ error: 'Invalid token' });
   }
 };

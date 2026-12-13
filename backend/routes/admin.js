@@ -1,6 +1,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
+const adminReset = require('../services/adminPasswordReset');
 const validator = require('validator');
 const User = require('../models/User');
 const WalletTransaction = require('../models/WalletTransaction');
@@ -298,18 +299,9 @@ router.post('/reset-password', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Reset link is invalid or expired.' });
     }
 
-    const newPasswordHash = await bcrypt.hash(password, 10);
-    user.password = newPasswordHash;
-    user.authProvider = user.authProvider === 'google' ? 'google' : 'local';
-    user.updatedAt = new Date();
-    user.authVersion = (user.authVersion || 0) + 1; // invalidate existing admin sessions (best-effort)
-    await user.save();
-
-    record.used = true;
-    await record.save();
-    // Invalidate any other unused sessions just in case.
-    await AdminPasswordReset.deleteMany({ email: record.email, used: false });
-
+    if (!await adminReset.consumePasswordReset(record, user, password)) {
+      return res.status(400).json({ success: false, message: 'Reset link is invalid or expired.' });
+    }
     return res.json({ success: true, message: 'Password updated successfully.' });
   } catch (error) {
     // Avoid leaking internals / token details.

@@ -9,156 +9,69 @@ const PaymentLog = require('../models/PaymentLog');
 const lifecycle = require('./tournamentLifecycle');
 const { notifyTournamentJoined } = require('./tournamentPushEvents');
 
-/**
- * Idempotent tournament join after verified ZapUPI SUCCESS/PAID.
- * Does NOT credit wallet — the ZapUPI payment IS the entry fee.
- */
+const { runInTransactionIfSupported } = require('./mongoTxn');
+const { isPaymentEnabled } = require('../config/payments');
+
 async function fulfillTournamentEntryPayment(paymentOrder, { source = 'api' } = {}) {
-  if (!paymentOrder) {
-    return { joined: false, reason: 'ORDER_NOT_FOUND' };
-  }
+  if (!isPaymentEnabled()) return { joined: false, reason: 'PAYMENT_DISABLED' };
+  if (!paymentOrder) return { joined: false, reason: 'ORDER_NOT_FOUND' };
+  const { result } = await runInTransactionIfSupported(async (session) => {
+    const order = await PaymentOrder.findOne({
+      _id: paymentOrder._id, userId: paymentOrder.userId, purpose: 'tournament_entry',
+      status: { $in: ['SUCCESS', 'PAID'] }, providerVerifiedAt: { $type: 'date' },
+    }).session(session);
+    if (!order) return { joined: false, reason: 'UNVERIFIED_ORDER' };
+    if (order.tournamentJoined) return { joined: true, reason: 'ALREADY_JOINED' };
 
-  const purpose = paymentOrder.purpose || paymentOrder.metadata?.purpose;
-  if (purpose !== 'tournament_entry') {
-    return { joined: false, reason: 'NOT_TOURNAMENT_ENTRY' };
-  }
-
-  if (!['SUCCESS', 'PAID'].includes(paymentOrder.status)) {
-    return { joined: false, reason: 'NOT_PAID' };
-  }
-
-  if (paymentOrder.tournamentJoined) {
-    return {
-      joined: false,
-      reason: 'ALREADY_JOINED',
-      tournamentId: paymentOrder.tournamentId,
-    };
-  }
-
-  const claim = await PaymentOrder.findOneAndUpdate(
-    {
-      _id: paymentOrder._id,
-      tournamentJoined: false,
-      status: { $in: ['SUCCESS', 'PAID'] },
-      purpose: 'tournament_entry',
-    },
-    {
-      $set: {
-        tournamentJoined: true,
-        status: 'PAID',
-        lastVerifiedAt: new Date(),
-      },
-    },
-    { new: true }
-  );
-
-  if (!claim) {
-    const again = await PaymentOrder.findById(paymentOrder._id);
-    return {
-      joined: Boolean(again?.tournamentJoined),
-      reason: 'ALREADY_JOINED',
-      tournamentId: again?.tournamentId,
-    };
-  }
-
-  try {
-    const tournament = await Tournament.findById(claim.tournamentId);
-    if (!tournament) {
-      await PaymentOrder.findByIdAndUpdate(claim._id, {
-        tournamentJoined: false,
-        failureReason: 'TOURNAMENT_NOT_FOUND',
-      });
-      return { joined: false, reason: 'TOURNAMENT_NOT_FOUND' };
+    const tournament = await Tournament.findById(order.tournamentId).session(session);
+    const user = await User.findById(order.userId).session(session);
+    if (!tournament || !user) return { joined: false, reason: 'JOIN_TARGET_MISSING' };
+    if (!lifecycle.canJoin(lifecycle.getEffectiveStatus(tournament)) || tournament.locked) {
+      order.failureReason = 'TOURNAMENT_CLOSED';
+      await order.save({ session });
+      return { joined: false, reason: order.failureReason };
     }
-
-    const user = await User.findById(claim.userId);
-    if (!user) {
-      await PaymentOrder.findByIdAndUpdate(claim._id, {
-        tournamentJoined: false,
-        failureReason: 'USER_NOT_FOUND',
-      });
-      return { joined: false, reason: 'USER_NOT_FOUND' };
+    const joinKind = order.metadata?.joinKind ||
+      (lifecycle.isCustomMatch(tournament) || lifecycle.usesTeamRegistration(tournament) ? 'team' : 'solo');
+    const join = joinKind === 'team'
+      ? await joinTeamFromPayment(order, tournament, user, session)
+      : await joinSoloFromPayment(order, tournament, user, session);
+    if (!join.ok || join.alreadyMember) {
+      order.failureReason = join.reason || 'MEMBERSHIP_REQUIRES_RECONCILIATION';
+      await order.save({ session });
+      return { joined: false, reason: order.failureReason, message: join.message };
     }
+    const [transaction] = await WalletTransaction.create([{
+      userId: order.userId, type: 'tournament_entry', amount: order.amount,
+      tournamentId: order.tournamentId, description: 'ZapUPI tournament entry',
+      status: 'completed', paymentMethod: 'ZapUPI', transactionId: 'ZAP_ENTRY_' + order.orderId,
+      paymentOrderId: order._id, zapupiTxnId: order.zapupiTxnId, zapupiUtr: order.zapupiUtr,
+    }], { session });
+    order.walletTransactionId = transaction._id;
+    order.tournamentJoined = true;
+    order.status = 'PAID';
+    order.failureReason = undefined;
+    await order.save({ session });
+    return { joined: true, reason: 'JOINED', tournamentId: tournament._id,
+      joinKind, slotNumber: join.slotNumber, teamId: join.teamId, tournament };
+  }, { requireTransaction: true });
 
-    const joinKind =
-      claim.metadata?.joinKind ||
-      (lifecycle.isCustomMatch(tournament) || lifecycle.usesTeamRegistration(tournament)
-        ? 'team'
-        : 'solo');
-
-    let result;
-    if (joinKind === 'team') {
-      result = await joinTeamFromPayment(claim, tournament, user);
-    } else {
-      result = await joinSoloFromPayment(claim, tournament, user);
-    }
-
-    if (!result.ok) {
-      await PaymentOrder.findByIdAndUpdate(claim._id, {
-        tournamentJoined: false,
-        failureReason: result.reason || 'JOIN_FAILED',
-      });
-      return { joined: false, reason: result.reason || 'JOIN_FAILED', message: result.message };
-    }
-
-    const txnId = `ZAP_ENTRY_${claim.orderId}`;
-    let transaction = await WalletTransaction.findOne({ transactionId: txnId });
-    if (!transaction) {
-      transaction = await WalletTransaction.create({
-        userId: claim.userId,
-        type: 'tournament_entry',
-        amount: claim.amount,
-        tournamentId: claim.tournamentId,
-        description: `ZapUPI entry for ${tournament.name} (order ${claim.orderId})`,
-        status: 'completed',
-        paymentMethod: 'ZapUPI',
-        transactionId: txnId,
-        paymentOrderId: claim._id,
-        zapupiTxnId: claim.zapupiTxnId,
-        zapupiUtr: claim.zapupiUtr,
-      });
-    }
-
-    claim.walletTransactionId = transaction._id;
-    claim.status = 'PAID';
-    await claim.save();
-
+  const { tournament, ...outcome } = result;
+  if (tournament) {
     await PaymentLog.create({
-      orderId: claim.orderId,
-      paymentOrderId: claim._id,
-      userId: claim.userId,
-      event: 'TOURNAMENT_JOINED_AFTER_PAYMENT',
-      source,
-      success: true,
-      message: `Joined tournament ${tournament._id}`,
-      responsePayload: { joinKind, slotNumber: result.slotNumber, teamId: result.teamId },
+      orderId: paymentOrder.orderId, paymentOrderId: paymentOrder._id, userId: paymentOrder.userId,
+      event: 'TOURNAMENT_JOINED_AFTER_PAYMENT', source, success: true,
     }).catch(() => {});
-
-    await notifyTournamentJoined(claim.userId, tournament).catch(() => {});
-
-    return {
-      joined: true,
-      reason: 'JOINED',
-      tournamentId: tournament._id,
-      joinKind,
-      slotNumber: result.slotNumber,
-      teamId: result.teamId,
-      alreadyMember: result.alreadyMember,
-    };
-  } catch (error) {
-    await PaymentOrder.findByIdAndUpdate(paymentOrder._id, {
-      tournamentJoined: false,
-      failureReason: error.message,
-    });
-    throw error;
+    await notifyTournamentJoined(paymentOrder.userId, tournament).catch(() => {});
   }
+  return outcome;
 }
 
-async function joinSoloFromPayment(claim, tournament, user) {
+async function joinSoloFromPayment(claim, tournament, user, session) {
   const existing = await TournamentParticipant.findOne({
     tournamentId: tournament._id,
     userId: user._id,
-  });
+  }).session(session);
   if (existing) {
     return { ok: true, alreadyMember: true, slotNumber: existing.slotNumber };
   }
@@ -166,7 +79,7 @@ async function joinSoloFromPayment(claim, tournament, user) {
   const existingMember = await TeamMember.findOne({
     tournamentId: tournament._id,
     userId: user._id,
-  });
+  }).session(session);
   if (existingMember) {
     return { ok: true, alreadyMember: true };
   }
@@ -280,14 +193,14 @@ async function joinSoloFromPayment(claim, tournament, user) {
     targetSlot.isBooked = true;
   }
 
-  await tournament.save();
+  await tournament.save({ session });
 
   const existingAfter = await TournamentParticipant.findOne({
     tournamentId: tournament._id,
     userId: user._id,
-  });
+  }).session(session);
   if (!existingAfter) {
-    await TournamentParticipant.create({
+    await TournamentParticipant.create([{
       tournamentId: tournament._id,
       userId: user._id,
       slotNumber: nums[0],
@@ -295,27 +208,27 @@ async function joinSoloFromPayment(claim, tournament, user) {
       gamingUID,
       status: 'joined',
       joinedAt: now,
-    });
+    }], { session });
   }
 
   if (!tournament.registeredPlayers.some((id) => String(id) === String(user._id))) {
     tournament.registeredPlayers.push(user._id);
   }
   tournament.currentParticipants = (tournament.currentParticipants || 0) + 1;
-  await tournament.save();
+  await tournament.save({ session });
 
   user.tournament = user.tournament || {};
   user.tournament.participatedCount = (user.tournament.participatedCount || 0) + 1;
-  await user.save();
+  await user.save({ session });
 
   return { ok: true, slotNumber: nums[0], slotNumbers: nums };
 }
 
-async function joinTeamFromPayment(claim, tournament, user) {
+async function joinTeamFromPayment(claim, tournament, user, session) {
   const existingMember = await TeamMember.findOne({
     tournamentId: tournament._id,
     userId: user._id,
-  });
+  }).session(session);
   if (existingMember) {
     return { ok: true, alreadyMember: true, teamId: existingMember.teamId };
   }
@@ -367,13 +280,13 @@ async function joinTeamFromPayment(claim, tournament, user) {
       tournamentId: tournament._id,
       side,
       status: 'registered',
-    });
+    }).session(session);
     if (sideTaken) {
       return { ok: false, reason: 'SIDE_TAKEN', message: `Team ${side} is already registered` };
     }
   }
 
-  const teamCount = await Team.countDocuments({ tournamentId: tournament._id, status: 'registered' });
+  const teamCount = await Team.countDocuments({ tournamentId: tournament._id, status: 'registered' }).session(session);
   const maxTeams = needsTeamSide
     ? Number(tournament.maxTeams || structure.totalSlots || 2)
     : isCustom
@@ -396,7 +309,7 @@ async function joinTeamFromPayment(claim, tournament, user) {
   if (!needsTeamSide && structure.usesTeamRegistration) {
     let slotNumber = Number(meta.slotNumber);
     if (!slotNumber || slotNumber < 1 || slotNumber > structure.totalSlots) {
-      const taken = await Team.find({ tournamentId: tournament._id, status: 'registered' }).select('slotNumber');
+      const taken = await Team.find({ tournamentId: tournament._id, status: 'registered' }).session(session).select('slotNumber');
       const used = new Set(taken.map((t) => Number(t.slotNumber)).filter(Boolean));
       slotNumber = null;
       for (let i = 1; i <= structure.totalSlots; i += 1) {
@@ -413,32 +326,32 @@ async function joinTeamFromPayment(claim, tournament, user) {
       tournamentId: tournament._id,
       slotNumber,
       status: 'registered',
-    });
+    }).session(session);
     if (slotTaken) {
       return { ok: false, reason: 'SLOT_TAKEN', message: `Slot ${slotNumber} is already booked` };
     }
     teamPayload.slotNumber = slotNumber;
   }
 
-  const team = await Team.create(teamPayload);
-  await TeamMember.create({
+  const [team] = await Team.create([teamPayload], { session });
+  await TeamMember.create([{
     tournamentId: tournament._id,
     teamId: team._id,
     userId: user._id,
     gamingUsername: normalized[0].name,
     gamingUID: normalized[0].gamingUID,
     role: 'captain',
-  });
+  }], { session });
 
   if (!tournament.registeredPlayers.some((id) => String(id) === String(user._id))) {
     tournament.registeredPlayers.push(user._id);
   }
   tournament.currentParticipants = (teamCount + 1) * requiredPlayers;
-  await tournament.save();
+  await tournament.save({ session });
 
   user.tournament = user.tournament || {};
   user.tournament.participatedCount = (user.tournament.participatedCount || 0) + 1;
-  await user.save();
+  await user.save({ session });
 
   return { ok: true, teamId: team._id, slotNumber: team.slotNumber || null };
 }

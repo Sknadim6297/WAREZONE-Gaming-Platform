@@ -7,6 +7,8 @@ function createdLogSafe(orderId) {
 async function zapupiPost(url, body) {
   const res = await fetch(url, {
     method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(6500),
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(body),
   });
@@ -18,10 +20,9 @@ async function zapupiPost(url, body) {
     data = { raw: text };
   }
   if (!res.ok) {
-    const err = new Error(data.message || data.error || `ZapUPI HTTP ${res.status}`);
+    const err = new Error('ZapUPI request failed');
     err.status = res.status >= 400 && res.status < 500 ? res.status : 502;
-    err.code = 'ZAPUPI_API_ERROR';
-    err.payload = sanitizeZapPayload(data);
+    err.code = classifyZapUpiError(data.message || data.error);
     throw err;
   }
   return data;
@@ -37,6 +38,21 @@ function amountString(amount) {
   const n = Number(amount);
   if (!Number.isFinite(n)) return String(amount || '');
   return n.toFixed(n % 1 === 0 ? 0 : 2);
+}
+
+/** Map known ZapUPI gateway messages to stable error codes. */
+function classifyZapUpiError(message) {
+  const m = String(message || '').toLowerCase();
+  if (/no active cashier|cashier with upi|upi.*(not|missing)|activate.*cashier/i.test(m)) {
+    return 'ZAPUPI_NO_CASHIER';
+  }
+  if (/invalid.*(key|token|secret)|unauthorized|authentication/i.test(m)) {
+    return 'ZAPUPI_AUTH_FAILED';
+  }
+  if (/kyc|not verified|under review|account.*(pending|inactive|blocked)/i.test(m)) {
+    return 'ZAPUPI_ACCOUNT_PENDING';
+  }
+  return 'ZAPUPI_API_ERROR';
 }
 
 /**
@@ -59,6 +75,8 @@ async function createOrder({
     failed_url: cfg.failedUrl,
     timeout_url: cfg.timeoutUrl,
   };
+  // Assign active UPI cashier from ZapUPI panel (required when account has multiple/none default).
+  if (cfg.cashierId) payload.cashier_id = cfg.cashierId;
   if (customerMobile) payload.customer_mobile = String(customerMobile).replace(/\D/g, '').slice(-10);
   if (remark) payload.remark = String(remark);
   if (webhookUrl) payload.webhook_url = webhookUrl;
@@ -76,24 +94,30 @@ async function createOrder({
     !['success', 'ok', 'true', '1', 'pending', 'created'].includes(status) &&
     status !== 'pay';
   if (failed) {
-    const err = new Error(data.message || data.error || 'ZapUPI create-order failed');
+    const msg = data.message || data.error || 'ZapUPI create-order failed';
+    const err = new Error(msg);
     err.status = 502;
-    err.code = 'ZAPUPI_API_ERROR';
-    err.payload = sanitizeZapPayload(data);
+    err.code = classifyZapUpiError(msg);
     throw err;
   }
   if (!paymentUrl) {
-    const err = new Error(data.message || 'ZapUPI did not return a payment_url');
+    const msg = data.message || 'ZapUPI did not return a payment_url';
+    const err = new Error(msg);
     err.status = 502;
-    err.code = 'ZAPUPI_API_ERROR';
-    err.payload = { status: data.status, message: data.message };
+    err.code = classifyZapUpiError(msg);
     throw err;
   }
-  console.log('[ZAPUPI] order created', createdLogSafe(data.order_id || orderId));
+  const returnedId = data.data?.order_id ?? data.order_id;
+  let url;
+  try { url = new URL(paymentUrl); } catch (_) { /* invalid provider response */ }
+  if ((returnedId != null && String(returnedId) !== orderId) ||
+      url?.origin !== 'https://pay.zapupi.com' || url.username || url.password) {
+    throw Object.assign(new Error('Unexpected ZapUPI order response'), { code: 'ZAPUPI_API_ERROR', status: 502 });
+  }
   return {
     paymentUrl,
-    orderId: data.order_id || orderId,
-    raw: { status: data.status, order_id: data.order_id || orderId },
+    orderId,
+    raw: { status: data.status, order_id: orderId },
   };
 }
 
@@ -117,7 +141,6 @@ async function getOrderStatus(orderId) {
     const notFound = /not\s*found/i.test(msg);
     console.warn('[ZapUPI] order-status unavailable', {
       orderId: createdLogSafe(orderId),
-      message: msg.slice(0, 120),
       notFound,
     });
     return {
@@ -142,14 +165,15 @@ async function getOrderStatus(orderId) {
     ok: topStatus === 'success' || Boolean(paymentStatus),
     notFound: false,
     unavailable: false,
-    orderId: inner.order_id || orderId,
+    orderId: inner.order_id,
+    currency: inner.currency,
     status: paymentStatus,
     amount: inner.amount,
     payAmount: inner.pay_amount ?? inner.payAmount,
     txnId: inner.txn_id || inner.txnId || '',
     utr: inner.utr || '',
     environment: inner.environment || '',
-    raw: sanitizeZapPayload(data),
+    raw: { status: paymentStatus, order_id: inner.order_id, environment: inner.environment },
   };
 }
 

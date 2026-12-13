@@ -1,5 +1,9 @@
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
+const { isProductionRuntime } = require('../config/payments');
+const { runInTransactionIfSupported } = require('./mongoTxn');
+const AdminPasswordReset = require('../models/AdminPasswordReset');
+const User = require('../models/User');
 const { deliverOtp } = require('./otpDelivery');
 
 const OTP_TTL_MS = 10 * 60 * 1000;
@@ -23,10 +27,26 @@ async function compareHash(value, hash) {
 }
 
 function shouldExposeDebugOtp() {
-  if (String(process.env.ADMIN_OTP_DEBUG || process.env.OTP_DEBUG || '').toLowerCase() === 'true') {
+  return !isProductionRuntime();
+}
+
+async function consumePasswordReset(record, user, password) {
+  const hash = await bcrypt.hash(password, 10);
+  const { result } = await runInTransactionIfSupported(async (session) => {
+    const claim = await AdminPasswordReset.updateOne({
+      _id: record._id, userId: user._id, used: false, verified: true,
+      resetTokenExpiresAt: { $gt: new Date() },
+    }, { $set: { used: true } }, { session });
+    if (claim.modifiedCount !== 1) return false;
+    const update = await User.updateOne({ _id: user._id, role: user.role }, {
+      $set: { password: hash, authProvider: user.authProvider === 'google' ? 'google' : 'local' },
+      $inc: { authVersion: 1 },
+    }, { session });
+    if (update.matchedCount !== 1) throw new Error('Password reset account changed');
+    await AdminPasswordReset.updateMany({ email: record.email, used: false }, { $set: { used: true } }, { session });
     return true;
-  }
-  return process.env.NODE_ENV !== 'production';
+  });
+  return result;
 }
 
 /** @deprecated use deliverOtp from otpDelivery — kept for older admin-only callers */
@@ -44,4 +64,5 @@ module.exports = {
   compareHash,
   deliverAdminOtp,
   shouldExposeDebugOtp,
+  consumePasswordReset,
 };
