@@ -6,7 +6,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const sharp = require('sharp');
 
 const ROOT = path.join(__dirname, '..');
 const SRC = path.join(ROOT, 'assets', 'logo', 'WAREZONE_LOGO.png');
@@ -18,20 +18,6 @@ const LOGO_SCALE = 0.52;
 const BG = { r: 10, g: 14, b: 26, alpha: 1 }; // #0a0e1a
 const BORDER = { r: 30, g: 58, b: 95, alpha: 1 }; // muted blue-black ring
 const BORDER_WIDTH = 28;
-
-async function getSharp() {
-  try {
-    return require('sharp');
-  } catch {
-    console.log('[android-icon] installing sharp…');
-    execFileSync('npm', ['install', '--no-save', 'sharp'], {
-      cwd: ROOT,
-      stdio: 'inherit',
-      shell: true,
-    });
-    return require('sharp');
-  }
-}
 
 async function buildPaddedIcon(sharp, dest, { withBorder }) {
   const meta = await sharp(SRC).metadata();
@@ -102,7 +88,6 @@ async function main() {
     process.exit(0);
   }
 
-  const sharp = await getSharp();
   // Adaptive foreground: solid brand pad (mask crops outer ring on launcher).
   await buildPaddedIcon(sharp, ADAPTIVE, { withBorder: false });
   // Store / legacy icon: subtle blue-black border for premium frame.
