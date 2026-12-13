@@ -19,15 +19,18 @@ function detectPlatform() {
 export default function DownloadPage() {
   const { data, loading, error } = useFetch(() => api.downloadRelease(), []);
   const rel = data?.release;
-  // Always serve the shipped APP_RELEASE APK (never a stale API/old Render file).
-  const href = apkHref(rel);
+  // Public APK always comes from APP_RELEASE (never API version / notes).
+  const href = apkHref();
   const platform = useMemo(detectPlatform, []);
   const pwaHref = `${PWA_URL}/login`;
   const version = APP_RELEASE.version;
-  const sizeLabel = rel?.version === APP_RELEASE.version && rel?.sizeLabel ? rel.sizeLabel : '15.2 MB';
+  const sizeLabel =
+    rel?.fileName === APP_RELEASE.fileName && rel?.sizeLabel ? rel.sizeLabel : '15.2 MB';
   const updatedLabel =
-    rel?.version === APP_RELEASE.version && rel?.lastUpdatedLabel ? rel.lastUpdatedLabel : 'latest';
-  const notes = APP_RELEASE.releaseNotes || rel?.releaseNotes;
+    rel?.fileName === APP_RELEASE.fileName && rel?.lastUpdatedLabel
+      ? rel.lastUpdatedLabel
+      : 'latest';
+  const notes = APP_RELEASE.releaseNotes;
 
   return (
     <>
@@ -64,8 +67,8 @@ export default function DownloadPage() {
                   Download WAREZONE v{version}
                 </a>
                 <p className="dim os-help">
-                  Uninstall any old WAREZONE app first. Allow install from this source if Android
-                  asks.
+                  You can update over an existing WAREZONE install. Allow install from this source
+                  if Android asks.
                 </p>
               </article>
 

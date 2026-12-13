@@ -142,9 +142,14 @@ export function brandLogoUrl() {
   return API_BASE ? `${API_BASE}/brand/logo.png?v=app` : '/logo.png?v=app';
 }
 
-export function apkHref(releaseInfo) {
-  const fileName = releaseInfo?.fileName || APP_RELEASE.fileName;
-  const version = releaseInfo?.version || APP_RELEASE.version || '1.0.0';
+/**
+ * Public APK URL — always APP_RELEASE (website source of truth).
+ * Ignores API release.version so Hostinger can advertise a newer app build
+ * before the public website APK is updated.
+ */
+export function apkHref(_releaseInfo) {
+  const fileName = APP_RELEASE.fileName;
+  const version = APP_RELEASE.version || '1.0.0';
   const cache = `v=${encodeURIComponent(version)}`;
 
   const direct = String(APP_RELEASE.directDownloadUrl || '').trim();
@@ -154,19 +159,6 @@ export function apkHref(releaseInfo) {
   // Same-origin website static file (website/public/downloads) — do not prefix API_BASE.
   if (direct.startsWith('/')) {
     return direct.includes('?') ? `${direct}&${cache}` : `${direct}?${cache}`;
-  }
-
-  // Prefer the versioned file shipped with the website build.
-  if (fileName) {
-    return `/downloads/${encodeURIComponent(fileName)}?${cache}`;
-  }
-
-  const raw = releaseInfo?.downloadUrl ? String(releaseInfo.downloadUrl) : '';
-  if (raw.startsWith('http://') || raw.startsWith('https://')) {
-    return raw.includes('?') ? `${raw}&${cache}` : `${raw}?${cache}`;
-  }
-  if (raw.startsWith('/')) {
-    return raw.includes('?') ? `${raw}&${cache}` : `${raw}?${cache}`;
   }
 
   return `/downloads/${encodeURIComponent(fileName)}?${cache}`;

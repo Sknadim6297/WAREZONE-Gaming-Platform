@@ -13,7 +13,7 @@ function loadRelease() {
   return require('../release.config.cjs');
 }
 
-execSync('node scripts/sync-release-metadata.js', { cwd: ROOT, stdio: 'inherit' });
+// Do not sync from app.json here — mobile version may be ahead of the public website APK.
 const release = loadRelease();
 const DEST_DIR = path.join(ROOT, 'public', 'downloads');
 const PUBLIC_DOWNLOADS = path.join(ROOT, 'public', 'downloads');

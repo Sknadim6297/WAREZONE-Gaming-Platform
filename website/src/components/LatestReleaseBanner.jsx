@@ -7,41 +7,43 @@ import { APP_RELEASE } from '../release';
 const STORAGE_KEY = 'wz_dismiss_release_banner';
 
 /**
- * Slim dismissible bar promoting the latest APK (website).
+ * Slim dismissible bar promoting the public website APK (APP_RELEASE only).
  */
 export default function LatestReleaseBanner() {
-  const [release, setRelease] = useState(null);
+  const [apkExists, setApkExists] = useState(true);
   const [hidden, setHidden] = useState(true);
+  const version = APP_RELEASE.version;
+  const href = apkHref();
 
   useEffect(() => {
     let cancelled = false;
+    try {
+      if (localStorage.getItem(`${STORAGE_KEY}:${version}`) === '1') {
+        setHidden(true);
+        return undefined;
+      }
+    } catch {
+      /* private mode */
+    }
+    setHidden(false);
+
     api
       .downloadRelease()
       .then((data) => {
         if (cancelled) return;
-        const rel = data?.release;
-        if (!rel?.version) return;
-        try {
-          if (localStorage.getItem(`${STORAGE_KEY}:${rel.version}`) === '1') {
-            setHidden(true);
-            return;
-          }
-        } catch {
-          /* private mode */
+        // Existence/size only — never adopt API version (may be ahead of public APK).
+        if (typeof data?.release?.apkExists === 'boolean') {
+          setApkExists(data.release.apkExists);
         }
-        setRelease(rel);
-        setHidden(false);
       })
       .catch(() => {});
+
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [version]);
 
-  if (hidden || !release) return null;
-
-  const href = apkHref(release);
-  const version = release.version || APP_RELEASE.version;
+  if (hidden) return null;
 
   const dismiss = () => {
     setHidden(true);
@@ -57,11 +59,11 @@ export default function LatestReleaseBanner() {
       <div className="release-banner-inner">
         <p>
           <strong>Latest app</strong> — WAREZONE v{version}
-          {release.apkExists ? (
+          {apkExists ? (
             <>
               {' '}
               ·{' '}
-              <a href={href} download>
+              <a href={href} download={APP_RELEASE.fileName}>
                 Download APK
               </a>
             </>

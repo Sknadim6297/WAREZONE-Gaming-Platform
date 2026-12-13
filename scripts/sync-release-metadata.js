@@ -37,9 +37,9 @@ module.exports = {
   androidMin: ${JSON.stringify(prev.androidMin || 'Android 8.0 (API 26)+')},
   releaseNotes: ${JSON.stringify(
     versionChanged
-      ? `WAREZONE v${version} — latest Android release. Uninstall any older WAREZONE app before installing.`
+      ? `WAREZONE v${version} — official Android APK. Install or update over your existing app.`
       : prev.releaseNotes ||
-          `WAREZONE v${version} — latest Android release. Uninstall any older WAREZONE app before installing.`
+          `WAREZONE v${version} — official Android APK. Install or update over your existing app.`
   )},
   /** Absolute APK URL preferred by the download API (GitHub raw / CDN). */
   externalDownloadUrl: ${JSON.stringify(external)},
@@ -51,23 +51,43 @@ module.exports = {
 function writeWebsiteRelease({ version, prev }) {
   const fileName = `WAREZONE-v${version}.apk`;
   const direct = `/downloads/${fileName}`;
-  const body = `/** Keep in sync with /release.config.cjs (generated from app.json) */
+  const notes =
+    prev.releaseNotes ||
+    `WAREZONE v${version} — official Android APK. Install or update over your existing app.`;
+  const body = `/**
+ * Single public website release source.
+ * Prefer editing release.config.cjs, then run: node scripts/sync-release-metadata.js
+ * Do not point website downloads at an unpublished mobile version.
+ */
 export const APP_RELEASE = {
   version: '${version}',
   fileName: '${fileName}',
   title: ${JSON.stringify(prev.title || 'WAREZONE Tournament')},
   androidMin: ${JSON.stringify(prev.androidMin || 'Android 8.0 (API 26)+')},
-  releaseNotes: ${JSON.stringify(
-    prev.releaseNotes ||
-      `WAREZONE v${version} — latest Android release.`
-  )},
+  releaseNotes: ${JSON.stringify(notes)},
   directDownloadUrl: ${JSON.stringify(direct)},
 };
 
-/** Expo Web PWA (same app screens). Override with VITE_PWA_URL on sk-win-web. */
-export const PWA_URL = String(
-  import.meta.env.VITE_PWA_URL || 'https://sk-win-pwa.onrender.com'
-).replace(/\\/$/, '');
+const DEFAULT_PWA_URL = 'https://sk-win-pwa.onrender.com';
+
+function resolvePwaUrl() {
+  const raw = String(import.meta.env.VITE_PWA_URL || DEFAULT_PWA_URL)
+    .trim()
+    .replace(/\\/$/, '');
+  if (!raw) return DEFAULT_PWA_URL;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    if (host === 'api.nazora.tech' || host.startsWith('api.') || host.includes('sk-win-api')) {
+      return DEFAULT_PWA_URL;
+    }
+  } catch {
+    return DEFAULT_PWA_URL;
+  }
+  return raw;
+}
+
+/** Expo Web PWA (verified login: https://sk-win-pwa.onrender.com/login). */
+export const PWA_URL = resolvePwaUrl();
 
 export const IOS_TESTFLIGHT_URL = String(import.meta.env.VITE_IOS_TESTFLIGHT_URL || '').trim();
 export const IOS_APP_STORE_URL = String(import.meta.env.VITE_IOS_APP_URL || '').trim();
