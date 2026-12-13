@@ -32,11 +32,27 @@ export const DEFAULT_RULES = [
   'Review prize pool distribution before joining.',
 ];
 
+const STALE_MEDIA_HOST =
+  /^(sk-win-api\.onrender\.com|sk-win-media\.onrender\.com)$/i;
+
 export function mediaUrl(src) {
   if (!src) return '';
   if (typeof src === 'object' && src.uri) return mediaUrl(src.uri);
   const s = String(src);
-  if (s.startsWith('http://') || s.startsWith('https://')) return s;
+  if (s.startsWith('http://') || s.startsWith('https://')) {
+    try {
+      const u = new URL(s);
+      if (
+        STALE_MEDIA_HOST.test(u.hostname) ||
+        (u.hostname.endsWith('.onrender.com') && /^\/uploads\//i.test(u.pathname))
+      ) {
+        return `${API_BASE}${u.pathname}${u.search}`;
+      }
+    } catch {
+      /* keep absolute */
+    }
+    return s;
+  }
   if (s.startsWith('/')) return `${API_BASE}${s}`;
   return `${API_BASE}/${s.replace(/^\//, '')}`;
 }

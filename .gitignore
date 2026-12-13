@@ -51,6 +51,11 @@ yarn-error.*
 backend/.env
 backend/.env.*
 !backend/.env.example
+backend/.dev-memory-mongo-uri
+
+# Hostinger packaging artifacts (may contain staging copies)
+deploy/hostinger-backend.zip
+deploy/hostinger-backend/
 
 # generated PWA icon (copied from assets/logo at build)
 public/apple-touch-icon.png

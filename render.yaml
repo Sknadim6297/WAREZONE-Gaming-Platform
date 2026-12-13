@@ -17,7 +17,10 @@ services:
         generateValue: true
       - key: MONGODB_URI
         sync: false
+      # After DNS: set PUBLIC_BASE_URL=https://api.nazora.tech in Render dashboard
       - key: PUBLIC_BASE_URL
+        sync: false
+      - key: MEDIA_PUBLIC_ORIGIN
         sync: false
       - key: FRONTEND_URL
         value: https://sk-win-web.onrender.com
@@ -27,6 +30,13 @@ services:
         value: "false"
       - key: ZAPUPI_ENABLED
         value: "false"
+      - key: ZAPUPI_CASHIER_ID
+        value: "6545"
+      - key: ZAPUPI_ENV
+        value: test
+      # Rollback API only — primary cron/jobs run on Hostinger (api.nazora.tech)
+      - key: ENABLE_BACKGROUND_JOBS
+        value: "false"
       - key: TRUST_PROXY
         value: "1"
       - key: GOOGLE_WEB_CLIENT_ID
@@ -34,6 +44,22 @@ services:
       - key: GOOGLE_ANDROID_CLIENT_ID
         sync: false
       - key: GOOGLE_IOS_CLIENT_ID
+        sync: false
+
+  - type: web
+    name: sk-win-media
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --prefix backend --omit=dev
+    startCommand: node backend/mediaServer.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "20.18.0"
+      - key: NODE_ENV
+        value: production
+      - key: MONGODB_URI
         sync: false
 
   - type: web
@@ -58,7 +84,7 @@ services:
       - key: NODE_VERSION
         value: "20.18.0"
       - key: VITE_API_URL
-        value: https://sk-win-api.onrender.com
+        value: https://api.nazora.tech
       - key: VITE_PWA_URL
         value: https://sk-win-pwa.onrender.com
       - key: VITE_IOS_TESTFLIGHT_URL
@@ -91,7 +117,7 @@ services:
       - key: NODE_VERSION
         value: "20.18.0"
       - key: EXPO_PUBLIC_API_URL
-        value: https://sk-win-api.onrender.com/api
+        value: https://api.nazora.tech/api
       - key: EXPO_PUBLIC_APP_NAME
         value: WAREZONE
       - key: EXPO_PUBLIC_PAYMENT_ENABLED
