@@ -9,77 +9,135 @@ const path = require('path');
 const sharp = require('sharp');
 
 const ROOT = path.join(__dirname, '..');
-const SRC = path.join(ROOT, 'assets', 'logo', 'WAREZONE_LOGO.png');
+const SRC = path.join(ROOT, 'warzoneicon.png');
 const ADAPTIVE = path.join(ROOT, 'assets', 'logo', 'WAREZONE_ADAPTIVE_FOREGROUND.png');
 const APP_ICON = path.join(ROOT, 'assets', 'logo', 'WAREZONE_APP_ICON.png');
+const PREVIEW = path.join(ROOT, 'assets', 'logo', 'WAREZONE_ICON_PREVIEW.png');
 const CANVAS = 1024;
-/** Logo tile as fraction of canvas (inside adaptive safe zone). */
-const LOGO_SCALE = 0.52;
-const BG = { r: 10, g: 14, b: 26, alpha: 1 }; // #0a0e1a
-const BORDER = { r: 30, g: 58, b: 95, alpha: 1 }; // muted blue-black ring
-const BORDER_WIDTH = 28;
+const LOGO_WIDTH_FRACTION = 0.58;
+const BACKGROUND = { r: 0, g: 0, b: 0, alpha: 1 };
+const BLACK_THRESHOLD = 4;
 
-async function buildPaddedIcon(sharp, dest, { withBorder }) {
-  const meta = await sharp(SRC).metadata();
-  const logoSize = Math.round(CANVAS * LOGO_SCALE);
+async function getLogoCrop() {
+  const { data, info } = await sharp(SRC).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  let left = info.width;
+  let top = info.height;
+  let right = -1;
+  let bottom = -1;
 
-  // Flatten near-black plate onto brand bg so padding is continuous navy, not a nested black square.
-  const logo = await sharp(SRC)
-    .flatten({ background: BG })
-    .resize(logoSize, logoSize, {
-      fit: 'contain',
-      background: { r: BG.r, g: BG.g, b: BG.b, alpha: 1 },
-    })
-    .png()
-    .toBuffer();
-
-  const left = Math.round((CANVAS - logoSize) / 2);
-  const top = Math.round((CANVAS - logoSize) / 2);
-
-  const layers = [];
-  if (withBorder) {
-    const ring = await sharp({
-      create: {
-        width: CANVAS,
-        height: CANVAS,
-        channels: 4,
-        background: BORDER,
-      },
-    })
-      .png()
-      .toBuffer();
-    const inner = await sharp({
-      create: {
-        width: CANVAS - BORDER_WIDTH * 2,
-        height: CANVAS - BORDER_WIDTH * 2,
-        channels: 4,
-        background: BG,
-      },
-    })
-      .png()
-      .toBuffer();
-    layers.push({ input: ring, left: 0, top: 0 });
-    layers.push({ input: inner, left: BORDER_WIDTH, top: BORDER_WIDTH });
+  for (let y = 0; y < info.height; y += 1) {
+    for (let x = 0; x < info.width; x += 1) {
+      const offset = (y * info.width + x) * info.channels;
+      if (Math.max(data[offset], data[offset + 1], data[offset + 2]) <= BLACK_THRESHOLD) continue;
+      left = Math.min(left, x);
+      top = Math.min(top, y);
+      right = Math.max(right, x);
+      bottom = Math.max(bottom, y);
+    }
   }
 
-  layers.push({ input: logo, left, top });
+  if (right < left || bottom < top) throw new Error('Source logo has no visible pixels');
+  const width = right - left + 1;
+  const height = bottom - top + 1;
+  const input = await sharp(SRC).extract({ left, top, width, height }).png().toBuffer();
+  return { input, width, height };
+}
+
+async function makeTransparentLogo(input, width, height) {
+  const { data, info } = await sharp(input).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const rgba = Buffer.alloc(info.width * info.height * 4);
+
+  for (let i = 0, j = 0; i < data.length; i += info.channels, j += 4) {
+    const alpha = Math.max(data[i], data[i + 1], data[i + 2]);
+    rgba[j] = alpha ? Math.round((data[i] * 255) / alpha) : 0;
+    rgba[j + 1] = alpha ? Math.round((data[i + 1] * 255) / alpha) : 0;
+    rgba[j + 2] = alpha ? Math.round((data[i + 2] * 255) / alpha) : 0;
+    rgba[j + 3] = alpha;
+  }
+
+  return sharp(rgba, {
+    raw: { width: info.width, height: info.height, channels: 4 },
+  })
+    .resize(width, height)
+    .png()
+    .toBuffer();
+}
+
+async function buildIcons() {
+  const crop = await getLogoCrop();
+  const logoWidth = Math.round(CANVAS * LOGO_WIDTH_FRACTION);
+  const logoHeight = Math.round(logoWidth * crop.height / crop.width);
+  const left = Math.round((CANVAS - logoWidth) / 2);
+  const top = Math.round((CANVAS - logoHeight) / 2);
+
+  const opaqueLogo = await sharp(crop.input)
+    .resize(logoWidth, logoHeight)
+    .png()
+    .toBuffer();
+  const transparentLogo = await makeTransparentLogo(crop.input, logoWidth, logoHeight);
+
+  await sharp({
+    create: { width: CANVAS, height: CANVAS, channels: 4, background: BACKGROUND },
+  })
+    .composite([{ input: opaqueLogo, left, top }])
+    .png({ compressionLevel: 9 })
+    .toFile(APP_ICON);
 
   await sharp({
     create: {
       width: CANVAS,
       height: CANVAS,
       channels: 4,
-      background: BG,
+      background: { r: 0, g: 0, b: 0, alpha: 0 },
     },
   })
-    .composite(layers)
+    .composite([{ input: transparentLogo, left, top }])
     .png({ compressionLevel: 9 })
-    .toFile(dest);
+    .toFile(ADAPTIVE);
 
-  const out = fs.statSync(dest);
-  console.log(
-    `[android-icon] wrote ${path.relative(ROOT, dest)} (${CANVAS}x${CANVAS}, logo ${logoSize}px from ${meta.width}x${meta.height}, border=${withBorder}, ${(out.size / 1024).toFixed(1)} KB)`
-  );
+  const tileSize = 300;
+  const iconForTile = await sharp(APP_ICON)
+    .resize(tileSize, tileSize)
+    .png()
+    .toBuffer();
+  const roundedMask = await sharp({
+    create: { width: tileSize, height: tileSize, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+  }).composite([{
+    input: Buffer.from(`<svg width="${tileSize}" height="${tileSize}">
+      <rect x="0" y="0" width="${tileSize}" height="${tileSize}" rx="60" ry="60" fill="white"/>
+    </svg>`),
+  }]).png().toBuffer();
+  const circleMask = await sharp({
+    create: { width: tileSize, height: tileSize, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+  }).composite([{
+    input: Buffer.from(`<svg width="${tileSize}" height="${tileSize}">
+      <circle cx="${tileSize / 2}" cy="${tileSize / 2}" r="${tileSize / 2}" fill="white"/>
+    </svg>`),
+  }]).png().toBuffer();
+  const roundedTile = await sharp(iconForTile)
+    .composite([{ input: roundedMask, blend: 'dest-in' }])
+    .png()
+    .toBuffer();
+  const circleTile = await sharp(iconForTile)
+    .composite([{ input: circleMask, blend: 'dest-in' }])
+    .png()
+    .toBuffer();
+  await sharp({
+    create: { width: 1024, height: 360, channels: 4, background: { r: 24, g: 24, b: 24, alpha: 1 } },
+  })
+    .composite([
+      { input: iconForTile, left: 30, top: 30 },
+      { input: roundedTile, left: 362, top: 30 },
+      { input: circleTile, left: 694, top: 30 },
+    ])
+    .png({ compressionLevel: 9 })
+    .toFile(PREVIEW);
+
+  for (const dest of [APP_ICON, ADAPTIVE]) {
+    const out = fs.statSync(dest);
+    console.log(`[android-icon] wrote ${path.relative(ROOT, dest)} (${CANVAS}x${CANVAS}, ${(out.size / 1024).toFixed(1)} KB)`);
+  }
+  console.log(`[android-icon] visible logo ${logoWidth}x${logoHeight} (${Math.round(LOGO_WIDTH_FRACTION * 100)}% width; centered within adaptive safe zone)`);
 }
 
 async function main() {
@@ -88,10 +146,7 @@ async function main() {
     process.exit(0);
   }
 
-  // Adaptive foreground: solid brand pad (mask crops outer ring on launcher).
-  await buildPaddedIcon(sharp, ADAPTIVE, { withBorder: false });
-  // Store / legacy icon: subtle blue-black border for premium frame.
-  await buildPaddedIcon(sharp, APP_ICON, { withBorder: true });
+  await buildIcons();
 }
 
 main().catch((err) => {

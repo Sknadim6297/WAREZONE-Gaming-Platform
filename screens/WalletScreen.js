@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useContext, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -19,49 +19,38 @@ import AppHeader from '../components/navigation/AppHeader';
 import BrandCoin from '../components/ui/BrandCoin';
 import AddCoinsModal from '../components/AddCoinsModal';
 import CenterDialog from '../components/CenterDialog';
-import { walletService, configService, paymentService } from '../services/api';
+import { walletService, configService } from '../services/api';
 import { clearWalletReturnParams, isWalletCredit } from '../utils/walletFlow';
 import { toPlayerMatchLabel } from '../utils/tournamentHelpers';
-import { isPaymentEnabled, WITHDRAW_DISABLED_MESSAGE, TESTING_ADD_HINT } from '../utils/paymentConfig';
+import {
+  getPaymentMessage,
+  isDemoTopupsEnabled,
+  isPaymentEnabled,
+  TESTING_ADD_HINT,
+} from '../utils/paymentConfig';
+import { AuthContext } from '../context/AuthContext';
 
 /**
- * Testing: credit wallet directly.  Live: ZapUPI QR when gateway is on.
- *
- * The backend is the authoritative source — we ALWAYS ask it first.
- * This prevents old APK builds (where the client flag may be stale/false)
- * from hitting the disabled /wallet/topup endpoint and generating noisy 403 logs.
+ * The authenticated backend runtime configuration is the sole payment authority.
  */
-async function creditOrOpenGateway({ amount, balance, navigation, returnTournamentId, returnScreen }) {
+async function creditOrOpenGateway({
+  amount,
+  balance,
+  refreshPaymentConfig,
+  returnTournamentId,
+  returnScreen,
+}) {
   const openZap = () => ({ openZapUpi: true, amount, balance, returnTournamentId, returnScreen });
-
-  // Step 1: Ask the backend whether ZapUPI is live.
-  try {
-    const cfg = await paymentService.getConfig();
-    // cfg.enabled  = paymentsOn && zapupiReady  (server-side authoritative)
-    // cfg.zapupiReady = zapKey is set
-    // cfg.paymentEnabled = PAYMENT_ENABLED env var
-    if (cfg?.enabled || cfg?.zapupiReady || cfg?.paymentEnabled) return openZap();
-    // Config returned OK but ZapUPI is explicitly off → fall through to testing topup.
-  } catch {
-    // Network / auth error fetching config.
-    // If the client flag says payments are on, prefer ZapUPI (its screen handles errors).
-    if (isPaymentEnabled()) return openZap();
-    // Otherwise fall through to testing topup.
+  const config = await refreshPaymentConfig();
+  if (isPaymentEnabled('walletDeposits', config)) return openZap();
+  if (isDemoTopupsEnabled(config)) {
+    return walletService.topup({ amount, paymentMethod: 'testing' });
   }
-
-  // Step 2: Testing / demo mode — credit directly.
-  try {
-    return await walletService.topup({ amount, paymentMethod: 'testing' });
-  } catch (err) {
-    // Safety net: backend flipped to ZapUPI while client config was cached/stale.
-    if (err?.code === 'USE_ZAPUPI' || /ZapUPI|Direct top-up is disabled/i.test(String(err?.message || ''))) {
-      return openZap();
-    }
-    throw err;
-  }
+  throw new Error(getPaymentMessage('walletDeposits', config));
 }
 
 const WalletScreen = ({ navigation, route }) => {
+  const { paymentConfig, refreshPaymentConfig } = useContext(AuthContext);
   const [balance, setBalance] = useState({
     totalBalance: 0,
     balance: 0,
@@ -116,6 +105,7 @@ const WalletScreen = ({ navigation, route }) => {
   useFocusEffect(
     useCallback(() => {
       loadData();
+      refreshPaymentConfig();
       if (route.params?.returnToTournamentId) {
         returnTournamentRef.current = route.params.returnToTournamentId;
       }
@@ -132,7 +122,7 @@ const WalletScreen = ({ navigation, route }) => {
         setShowAddCoins(true);
         clearWalletReturnParams(navigation);
       }
-    }, [loadData, route.params?.openAddCoins, route.params?.returnToTournamentId, route.params?.returnScreen, navigation])
+    }, [loadData, refreshPaymentConfig, route.params?.openAddCoins, route.params?.returnToTournamentId, route.params?.returnScreen, navigation])
   );
 
   const onRefresh = () => {
@@ -172,7 +162,7 @@ const WalletScreen = ({ navigation, route }) => {
       const result = await creditOrOpenGateway({
         amount: amountNum,
         balance: balance.totalBalance ?? balance.balance,
-        navigation,
+        refreshPaymentConfig,
         returnTournamentId: returnTournamentRef.current,
         returnScreen: returnScreenRef.current,
       });
@@ -213,8 +203,9 @@ const WalletScreen = ({ navigation, route }) => {
 
   const handleWithdraw = async () => {
     if (withdrawing) return;
-    if (!isPaymentEnabled()) {
-      Alert.alert('Testing mode', WITHDRAW_DISABLED_MESSAGE);
+    const config = await refreshPaymentConfig();
+    if (!isPaymentEnabled('withdrawals', config)) {
+      Alert.alert('Withdrawals unavailable', getPaymentMessage('withdrawals', config));
       return;
     }
     const amount = parseFloat(withdrawAmount);
@@ -342,9 +333,10 @@ const WalletScreen = ({ navigation, route }) => {
             </TouchableOpacity>
           <TouchableOpacity
             style={[styles.actionBtn, styles.actionPurple]}
-            onPress={() => {
-              if (!isPaymentEnabled()) {
-                Alert.alert('Testing mode', WITHDRAW_DISABLED_MESSAGE);
+            onPress={async () => {
+              const config = await refreshPaymentConfig();
+              if (!isPaymentEnabled('withdrawals', config)) {
+                Alert.alert('Withdrawals unavailable', getPaymentMessage('withdrawals', config));
                 return;
               }
               setShowWithdraw(true);
@@ -426,8 +418,13 @@ const WalletScreen = ({ navigation, route }) => {
         onChangeAmount={(v) => setAddAmount(sanitizeAmountInput(v))}
         onSubmit={handleAddCoins}
         processing={addingCoins}
-        hint={isPaymentEnabled() ? 'Pay with UPI QR (ZapUPI). Coins add after payment is confirmed.' : TESTING_ADD_HINT}
-        submitLabel={isPaymentEnabled() ? 'Pay & Add Coins' : 'Add Coins'}
+        submitDisabled={!isPaymentEnabled('walletDeposits', paymentConfig) && !isDemoTopupsEnabled(paymentConfig)}
+        hint={isPaymentEnabled('walletDeposits', paymentConfig)
+          ? 'Pay with UPI QR (ZapUPI). Coins add after payment is confirmed.'
+          : isDemoTopupsEnabled(paymentConfig)
+            ? TESTING_ADD_HINT
+            : getPaymentMessage('walletDeposits', paymentConfig)}
+        submitLabel={isPaymentEnabled('walletDeposits', paymentConfig) ? 'Pay & Add Coins' : 'Add Coins'}
       />
 
       <CenterDialog

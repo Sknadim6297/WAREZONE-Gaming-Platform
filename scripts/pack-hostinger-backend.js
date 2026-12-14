@@ -22,6 +22,7 @@ const SKIP_DIR_NAMES = new Set([
 const SKIP_FILE_NAMES = new Set([
   '.env',
   '.dev-memory-mongo-uri',
+  'tmp-stage4.json',
   'npm-debug.log',
   'yarn-error.log',
 ]);
@@ -104,6 +105,9 @@ ZAPUPI_ENABLED=false
 ZAPUPI_ENV=test
 ZAPUPI_KEY=
 ZAPUPI_CASHIER_ID=6545
+ZAPUPI_WEBHOOK_SECRET=
+ZAPUPI_LIVE_CASHIER_VERIFIED=false
+ZAPUPI_WEBHOOK_INGRESS_VERIFIED=false
 ZAPUPI_MIN_AMOUNT=1
 ZAPUPI_MAX_AMOUNT=10000
 # Webhook (set in ZapUPI panel after DNS/HTTPS works):
@@ -214,7 +218,7 @@ After health checks pass, set:
 - App \`.env\` / EAS: \`EXPO_PUBLIC_API_URL=https://api.nazora.tech/api\`
 - ZapUPI webhook: \`https://api.nazora.tech/api/payments/zapupi/webhook\`
 
-Keep \`EXPO_PUBLIC_PAYMENT_ENABLED=false\` and \`PAYMENT_ENABLED=false\` until live payment verification is done.
+Keep \`PAYMENT_ENABLED=false\`, database payment capabilities disabled, and ZapUPI live verification flags false until live payment verification is done.
 
 ## 7) Hostinger Node app settings (hPanel)
 

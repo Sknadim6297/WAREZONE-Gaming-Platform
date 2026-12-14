@@ -2,7 +2,7 @@
   "expo": {
     "name": "WAREZONE",
     "slug": "sk-win",
-    "version": "1.0.7",
+    "version": "1.0.8",
     "orientation": "portrait",
     "icon": "./assets/logo/WAREZONE_APP_ICON.png",
     "userInterfaceStyle": "dark",
@@ -10,8 +10,7 @@
       "eas": {
         "projectId": "66dfc3ce-3f0d-4479-bc3b-fa323a96b07d"
       },
-      "appName": "WAREZONE",
-      "paymentEnabled": false
+      "appName": "WAREZONE"
     },
     "ios": {
       "supportsTablet": true,
@@ -24,10 +23,10 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/logo/WAREZONE_ADAPTIVE_FOREGROUND.png",
-        "backgroundColor": "#0a0e1a"
+        "backgroundColor": "#000000"
       },
       "package": "com.skwin.tournament",
-      "versionCode": 8,
+      "versionCode": 9,
       "softwareKeyboardLayoutMode": "resize"
     },
     "web": {

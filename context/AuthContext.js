@@ -1,7 +1,12 @@
-import React, { createContext, useState, useEffect } from 'react';
-import { Platform } from 'react-native';
+import React, { createContext, useState, useEffect, useCallback } from 'react';
+import { AppState, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getApiUrl, getApiConfigDiagnostics } from '../utils/apiConfig';
+import { paymentService } from '../services/api';
+import {
+  createUnavailablePaymentConfig,
+  setPaymentConfiguration,
+} from '../utils/paymentConfig';
 import {
   clearPushTokenOnLogout,
   dismissPendingNotificationNavigation,
@@ -90,12 +95,46 @@ export const AuthProvider = ({ children }) => {
   const [token, setToken] = useState(null);
   const [role, setRole] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [paymentConfig, setPaymentConfig] = useState(() => createUnavailablePaymentConfig());
   // Cold open while logged out → Landing; after logout → Auth
   const [guestInitialRoute, setGuestInitialRoute] = useState(() => getGuestEntryRoute());
 
   useEffect(() => {
     checkAuthStatus();
   }, []);
+
+  const refreshPaymentConfig = useCallback(async () => {
+    try {
+      const config = await paymentService.getConfig();
+      const normalized = setPaymentConfiguration(config);
+      setPaymentConfig(normalized);
+      return normalized;
+    } catch (error) {
+      console.warn('[payments] runtime configuration unavailable:', error?.message || error);
+      const unavailable = createUnavailablePaymentConfig();
+      setPaymentConfiguration(unavailable);
+      setPaymentConfig(unavailable);
+      return unavailable;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      refreshPaymentConfig();
+    } else {
+      const unavailable = createUnavailablePaymentConfig();
+      setPaymentConfiguration(unavailable);
+      setPaymentConfig(unavailable);
+    }
+  }, [isAuthenticated, refreshPaymentConfig]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return undefined;
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') refreshPaymentConfig();
+    });
+    return () => subscription?.remove();
+  }, [isAuthenticated, refreshPaymentConfig]);
 
   const resetSessionState = () => {
     setUser(null);
@@ -410,6 +449,8 @@ export const AuthProvider = ({ children }) => {
         token,
         role,
         isLoading,
+        paymentConfig,
+        refreshPaymentConfig,
         guestInitialRoute,
         login,
         loginWithGoogle,

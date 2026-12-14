@@ -19,7 +19,7 @@ import { AuthContext } from '../context/AuthContext';
 import Toast from '../components/Toast';
 import { isCustomMatch, getMatchStructure } from '../utils/tournamentHelpers';
 import { fetchWalletForEntry, startTournamentZapUpiPayment } from '../utils/walletFlow';
-import { isPaymentEnabled } from '../utils/paymentConfig';
+import { getPaymentMessage, isPaymentEnabled as runtimePaymentEnabled } from '../utils/paymentConfig';
 import { useInsufficientBalance } from '../hooks/useInsufficientBalance';
 import { usePullToRefresh } from '../hooks/usePullToRefresh';
 import { CoinValue } from '../components/contest/ContestShared';
@@ -50,7 +50,7 @@ function isAlreadyJoinedError(err) {
 
 export default function CustomMatchTeamRegisterScreen({ navigation, route }) {
   const { tournamentId, walletRecharged, pendingJoin } = route.params || {};
-  const { user, isAdmin } = useContext(AuthContext);
+  const { user, isAdmin, refreshPaymentConfig } = useContext(AuthContext);
   const insets = useSafeAreaInsets();
 
   const [tournament, setTournament] = useState(null);
@@ -174,7 +174,8 @@ export default function CustomMatchTeamRegisterScreen({ navigation, route }) {
       return;
     }
 
-    if (isPaymentEnabled() && Number(entryCharge.totalAmount) > 0) {
+    const runtimeConfig = await refreshPaymentConfig();
+    if (runtimePaymentEnabled('tournamentPayments', runtimeConfig) && Number(entryCharge.totalAmount) > 0) {
       const structure = getMatchStructure(tournament || {});
       const usesTeamSides = Boolean(structure.usesTeamSides);
       startTournamentZapUpiPayment(navigation, {
@@ -187,6 +188,10 @@ export default function CustomMatchTeamRegisterScreen({ navigation, route }) {
         slotNumber: usesTeamSides ? undefined : join.slotNumber,
         players: join.players,
       });
+      return;
+    }
+    if (Number(entryCharge.totalAmount) > 0) {
+      showToast(getPaymentMessage('tournamentPayments', runtimeConfig), 'warning');
       return;
     }
 

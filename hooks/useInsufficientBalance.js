@@ -1,12 +1,17 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useContext, useState } from 'react';
 import InsufficientBalanceModal from '../components/InsufficientBalanceModal';
 import { navigateToAddCoins, openRemainingJoinPayment } from '../utils/walletFlow';
-import { isPaymentEnabled } from '../utils/paymentConfig';
+import {
+  isDemoTopupsEnabled,
+  isPaymentEnabled,
+} from '../utils/paymentConfig';
+import { AuthContext } from '../context/AuthContext';
 
 /**
  * Hook: show remaining coins, then QR (or Add Coins) so join can complete after payment.
  */
 export function useInsufficientBalance(navigation) {
+  const { refreshPaymentConfig } = useContext(AuthContext);
   const [state, setState] = useState({
     visible: false,
     tournamentId: null,
@@ -42,16 +47,21 @@ export function useInsufficientBalance(navigation) {
     });
   }, []);
 
-  const handleAddCoins = useCallback(() => {
+  const handleAddCoins = useCallback(async () => {
     const { tournamentId, returnScreen, remainingAmount, qrAmount, pendingJoin } = state;
     setState((s) => ({ ...s, visible: false }));
-    if (isPaymentEnabled()) {
+    const config = await refreshPaymentConfig();
+    if (isPaymentEnabled('tournamentPayments', config) || isPaymentEnabled('walletDeposits', config)) {
       openRemainingJoinPayment(navigation, {
         tournamentId,
         returnScreen,
         remainingAmount: qrAmount || remainingAmount,
         pendingJoin,
+        config,
       });
+      return;
+    }
+    if (!isDemoTopupsEnabled(config)) {
       return;
     }
     navigateToAddCoins(navigation, {

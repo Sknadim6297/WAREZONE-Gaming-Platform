@@ -14,9 +14,12 @@ const {
 const { getZapUpiConfig, assertZapUpiReady, assertValidTopupAmount } = require('../config/zapupi');
 const {
   isPaymentEnabled,
-  requirePaymentsEnabled,
   PAYMENT_DISABLED_MESSAGE,
 } = require('../config/payments');
+const {
+  getPublicPaymentConfig,
+  requirePaymentCapability,
+} = require('../services/paymentAvailability');
 const zapupi = require('../services/zapupiService');
 const { creditWalletForPaymentOrder } = require('../services/walletCreditService');
 const { fulfillTournamentEntryPayment } = require('../services/tournamentEntryFulfillment');
@@ -306,26 +309,24 @@ function orderPublicFields(paymentOrder, extra = {}) {
 
 /** Public status for app — no secrets */
 router.get('/config', authMiddleware, async (req, res) => {
-  const cfg = getZapUpiConfig();
-  const paymentsOn = isPaymentEnabled();
-  res.json({
-    success: true,
-    enabled: paymentsOn && cfg.ready,
-    paymentEnabled: paymentsOn,
-    zapupiReady: cfg.ready,
-    environment: cfg.env,
-    minAmount: cfg.minAmount,
-    maxAmount: cfg.maxAmount,
-    allowedTopupAmounts: cfg.allowedTopupAmounts,
-    currency: cfg.currency,
-    paymentMethod: 'zapupi',
-    supportsTournamentPayJoin: true,
-    message: paymentsOn
-      ? cfg.ready
-        ? 'Payments enabled'
-        : 'Payment gateway is not configured yet'
-      : 'Testing mode: use wallet top-up (dummy coins). ZapUPI is off.',
-  });
+  try {
+    res.json(await getPublicPaymentConfig());
+  } catch (error) {
+    console.error('[payments] config read failed:', error.message);
+    res.status(503).json({
+      success: false,
+      enabled: false,
+      paymentEnabled: false,
+      zapupiReady: false,
+      demoTopupsEnabled: false,
+      capabilities: {
+        walletDeposits: { enabled: false, message: 'Payment availability could not be verified.' },
+        tournamentPayments: { enabled: false, message: 'Payment availability could not be verified.' },
+        withdrawals: { enabled: false, message: 'Payment availability could not be verified.' },
+      },
+      message: 'Payment availability could not be verified. Please try again later.',
+    });
+  }
 });
 
 /**
@@ -932,17 +933,17 @@ router.post(
   '/zapupi/create-qr',
   authMiddleware,
   paymentCreateLimiter,
-  requirePaymentsEnabled,
+  requirePaymentCapability('walletDeposits'),
   handleCreateWalletOrder
 );
 router.post(
   '/zapupi/create-order',
   authMiddleware,
   paymentCreateLimiter,
-  requirePaymentsEnabled,
+  requirePaymentCapability('tournamentPayments'),
   handleCreateTournamentOrder
 );
-router.get('/zapupi/status/:orderId', authMiddleware, requirePaymentsEnabled, handleStatus);
-router.post('/zapupi/cancel/:orderId', authMiddleware, requirePaymentsEnabled, handleCancel);
+router.get('/zapupi/status/:orderId', authMiddleware, handleStatus);
+router.post('/zapupi/cancel/:orderId', authMiddleware, handleCancel);
 
 module.exports = router;

@@ -55,7 +55,7 @@ module.exports = ({ config }) => ({
     adaptiveIcon: {
       ...(config.android?.adaptiveIcon || {}),
       foregroundImage: './assets/logo/WAREZONE_ADAPTIVE_FOREGROUND.png',
-      backgroundColor: splashBg,
+      backgroundColor: '#000000',
     },
     ...(googleAndroidScheme
       ? {
@@ -181,13 +181,6 @@ module.exports = ({ config }) => ({
     // still resolve it via Constants.expoConfig.extra even if env inlining fails.
     apiUrl: (apiUrl || process.env.EXPO_PUBLIC_API_URL || '').replace(/\/$/, '') || undefined,
     appName: process.env.EXPO_PUBLIC_APP_NAME || config.name || 'WAREZONE Tournament',
-    // Master payment switch (testing). Set EXPO_PUBLIC_PAYMENT_ENABLED=true to turn on.
-    paymentEnabled:
-      process.env.EXPO_PUBLIC_PAYMENT_ENABLED !== undefined
-        ? ['true', '1', 'yes', 'on'].includes(
-            String(process.env.EXPO_PUBLIC_PAYMENT_ENABLED).trim().toLowerCase()
-          )
-        : false,
     googleWebClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || undefined,
     googleAndroidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID || undefined,
     googleIosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || undefined,

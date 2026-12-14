@@ -10,9 +10,8 @@ const { buildEventKey } = require('../services/notificationService');
 const {
   isPaymentEnabled,
   allowDemoWalletCredit,
-  PAYMENT_DISABLED_MESSAGE,
-  WITHDRAW_DISABLED_MESSAGE,
 } = require('../config/payments');
+const { requirePaymentCapability } = require('../services/paymentAvailability');
 const {
   runInTransactionIfSupported,
   TRANSACTIONS_REQUIRED_CODE,
@@ -134,16 +133,8 @@ router.post('/topup', authMiddleware, async (req, res) => {
 });
 
 // Withdraw from wallet
-router.post('/withdraw', authMiddleware, async (req, res) => {
+router.post('/withdraw', authMiddleware, requirePaymentCapability('withdrawals'), async (req, res) => {
   try {
-    if (!isPaymentEnabled()) {
-      return res.status(503).json({
-        success: false,
-        code: 'PAYMENT_DISABLED',
-        message: WITHDRAW_DISABLED_MESSAGE,
-      });
-    }
-
     const input = String(req.body?.amount ?? '');
     const amountNum = Number(input);
     if (!/^\d+(?:\.\d{1,2})?$/.test(input) || !Number.isSafeInteger(Math.round(amountNum * 100)) ||
@@ -191,16 +182,8 @@ router.post('/withdraw', authMiddleware, async (req, res) => {
 });
 
 // Buy coin pack — never credit without a verified payment gateway order.
-router.post('/buy-pack', authMiddleware, async (req, res) => {
+router.post('/buy-pack', authMiddleware, requirePaymentCapability('walletDeposits'), async (req, res) => {
   try {
-    if (!isPaymentEnabled()) {
-      return res.status(503).json({
-        success: false,
-        code: 'PAYMENT_DISABLED',
-        message: PAYMENT_DISABLED_MESSAGE,
-      });
-    }
-
     // Previously this endpoint credited packs with no payment proof (critical).
     // Pack purchases must go through ZapUPI create-order / webhook settlement.
     return res.status(403).json({

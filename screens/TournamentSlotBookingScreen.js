@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -20,12 +20,13 @@ import { PAGE, pageStyles } from '../styles/pageTheme';
 import { tournamentService, walletService } from '../services/api';
 import { getPaymentSplit, getMatchStructure } from '../utils/tournamentHelpers';
 import { fetchWalletForEntry, startTournamentZapUpiPayment } from '../utils/walletFlow';
-import { isPaymentEnabled } from '../utils/paymentConfig';
 import { useInsufficientBalance } from '../hooks/useInsufficientBalance';
 import Toast from '../components/Toast';
 import ScreenHeader from '../components/navigation/ScreenHeader';
 import { CoinValue } from '../components/contest/ContestShared';
 import { LIST_PERF } from '../utils/listPerf';
+import { AuthContext } from '../context/AuthContext';
+import { getPaymentMessage, isPaymentEnabled as runtimePaymentEnabled } from '../utils/paymentConfig';
 
 function isAlreadyJoinedError(err) {
   return /already joined|already booked a slot/i.test(String(err?.message || err || ''));
@@ -33,6 +34,7 @@ function isAlreadyJoinedError(err) {
 
 export default function TournamentSlotBookingScreen({ navigation, route }) {
   const { tournamentId, gamingUsername: initialUsername = '', walletRecharged, pendingJoin } = route.params || {};
+  const { refreshPaymentConfig } = useContext(AuthContext);
   const insets = useSafeAreaInsets();
   const { showInsufficientBalance, InsufficientBalanceDialog } = useInsufficientBalance(navigation);
   const [tournament, setTournament] = useState(null);
@@ -212,7 +214,8 @@ export default function TournamentSlotBookingScreen({ navigation, route }) {
     try {
       bookingLockRef.current = true;
       setBooking(true);
-      if (isPaymentEnabled() && Number(payableTotal) > 0) {
+      const runtimeConfig = await refreshPaymentConfig();
+      if (runtimePaymentEnabled('tournamentPayments', runtimeConfig) && Number(payableTotal) > 0) {
         startTournamentZapUpiPayment(navigation, {
           tournamentId,
           tournamentName: tournament?.name,
@@ -224,6 +227,10 @@ export default function TournamentSlotBookingScreen({ navigation, route }) {
           slotNumbers: selected,
           players,
         });
+        return;
+      }
+      if (Number(payableTotal) > 0) {
+        showToast(getPaymentMessage('tournamentPayments', runtimeConfig), 'warning');
         return;
       }
       const walletCheck = await fetchWalletForEntry(payableTotal);

@@ -23,6 +23,7 @@ export default function AddCoinsModal({
   onChangeAmount,
   onSubmit,
   processing = false,
+  submitDisabled = false,
   title = 'Add Coins',
   hint = 'Enter amount to add to your wallet (₹10 – ₹10,000)',
   submitLabel = 'Add Coins',
@@ -99,9 +100,9 @@ export default function AddCoinsModal({
         ) : null}
 
         <TouchableOpacity
-          style={[styles.submitBtn, processing && styles.submitDisabled]}
+          style={[styles.submitBtn, (processing || submitDisabled) && styles.submitDisabled]}
           onPress={onSubmit}
-          disabled={processing}
+          disabled={processing || submitDisabled}
           activeOpacity={0.88}
         >
           {processing ? (

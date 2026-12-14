@@ -142,6 +142,11 @@ const AdminAPI = (() => {
       request('/auth/admin-login', { method: 'POST', body: JSON.stringify({ email, password }) }),
     stats: () => request('/admin/stats'),
     paymentStats: () => request('/admin/payment-stats'),
+    paymentSettings: () => request('/admin/payment-settings'),
+    updatePaymentSettings: (body) => request('/admin/payment-settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
     users: (params) => request(`/admin/all${qs(params)}`),
     userDetails: (id) => request(`/admin/user/${id}/details`),
     suspendUser: (id) => request(`/admin/suspend/${id}`, { method: 'POST' }),

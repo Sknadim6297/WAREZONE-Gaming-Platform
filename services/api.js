@@ -1,11 +1,6 @@
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getApiUrl, getApiConfigDiagnostics, logApiConfig } from '../utils/apiConfig';
-import {
-  isPaymentEnabled,
-  PAYMENT_DISABLED_MESSAGE,
-  getPaymentDisabledError,
-} from '../utils/paymentConfig';
 
 let configLogged = false;
 
@@ -301,25 +296,17 @@ export const walletService = {
       method: 'POST',
       body: topupData,
     }),
-  withdraw: (withdrawData) => {
-    if (!isPaymentEnabled()) {
-      return Promise.reject(getPaymentDisabledError('withdraw'));
-    }
-    return apiCall('/wallet/withdraw', {
+  withdraw: (withdrawData) =>
+    apiCall('/wallet/withdraw', {
       method: 'POST',
       body: withdrawData,
-    });
-  },
+    }),
   getHistory: () => apiCall('/wallet/history'),
-  buyPack: (packId) => {
-    if (!isPaymentEnabled()) {
-      return Promise.reject(getPaymentDisabledError('deposit'));
-    }
-    return apiCall('/wallet/buy-pack', {
+  buyPack: (packId) =>
+    apiCall('/wallet/buy-pack', {
       method: 'POST',
       body: { packId },
-    });
-  },
+    }),
 };
 
 /** ZapUPI wallet top-up / tournament Pay & Join (backend-only zap_key) */

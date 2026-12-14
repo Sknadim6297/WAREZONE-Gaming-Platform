@@ -12,6 +12,16 @@ function normalizeInrAmount(value) {
   return Math.round(n * 100) / 100;
 }
 
+function isHttpsOrigin(value) {
+  try {
+    const url = new URL(String(value || '').trim());
+    return url.protocol === 'https:' && !url.username && !url.password &&
+      url.pathname === '/' && !url.search && !url.hash;
+  } catch {
+    return false;
+  }
+}
+
 function getZapUpiConfig() {
   // Prefer ZAPUPI_KEY; accept aliases so dashboard docs naming still works.
   const zapKey = String(
@@ -23,6 +33,11 @@ function getZapUpiConfig() {
   const mode = ['production', 'cashier', 'zappay'].includes(env) ? env : 'test';
   const webhookReady = mode === 'test' || Boolean(process.env.ZAPUPI_WEBHOOK_SECRET?.trim());
   const productionModeReady = !isProductionRuntime() || mode !== 'test';
+  const publicBaseUrlReady = isHttpsOrigin(process.env.PUBLIC_BASE_URL);
+  const webhookIngressReady = mode === 'test' ||
+    truthy(process.env.ZAPUPI_WEBHOOK_INGRESS_VERIFIED);
+  const liveCashierReady = mode === 'test' ||
+    truthy(process.env.ZAPUPI_LIVE_CASHIER_VERIFIED);
 
   const minAmount = Math.max(1, parseInt(process.env.ZAPUPI_MIN_AMOUNT || '1', 10) || 1);
   const maxAmount = Math.max(minAmount, parseInt(process.env.ZAPUPI_MAX_AMOUNT || '10000', 10) || 10000);
@@ -46,10 +61,16 @@ function getZapUpiConfig() {
   return {
     enabled,
     configured,
-    ready: enabled && configured && webhookReady && productionModeReady,
+    ready: enabled && configured && webhookReady && productionModeReady &&
+      publicBaseUrlReady && webhookIngressReady && liveCashierReady,
     zapKey,
     cashierId,
     env: mode,
+    publicBaseUrlReady,
+    webhookIngressReady,
+    liveCashierReady,
+    webhookReady,
+    productionModeReady,
     acceptTestWebhooks: env !== 'production' && env !== 'cashier' && env !== 'zappay',
     baseUrl: apiBase,
     createOrderUrl: `${apiBase}/create-order`,

@@ -1439,18 +1439,66 @@ const App = (() => {
     const { params } = parseHash();
     root().innerHTML = AdminUI.layout(nav, '<div class="loading">Loading transactions…</div>');
     AdminUI.bindShell();
-    const data = await AdminAPI.transactions({
-      page: Number(params.page) || 1,
-      limit: 20,
-      search: params.search || '',
-      status: params.status || extra.status || '',
-      type: extra.type || params.type || '',
-    });
+    const [data, paymentConfig] = await Promise.all([
+      AdminAPI.transactions({
+        page: Number(params.page) || 1,
+        limit: 20,
+        search: params.search || '',
+        status: params.status || extra.status || '',
+        type: extra.type || params.type || '',
+      }),
+      AdminAPI.paymentSettings().catch(() => null),
+    ]);
     const items = data.transactions || data.items || [];
     const meta = data.page ? data : { page: 1, pages: 1, total: items.length };
     const title = extra.title || 'Transactions';
+    const settings = paymentConfig?.settings || {};
+    const safety = paymentConfig?.safety || {};
+    const blockers = [
+      ...(safety.zapupiBlockers || []),
+      ...(safety.withdrawalBlockers || []),
+    ].filter((value, index, list) => list.indexOf(value) === index);
+    const paymentSettingsCard = `
+      <div class="card" style="margin-bottom:16px">
+        <div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap">
+          <div>
+            <strong>Runtime payment capabilities</strong>
+            <div class="caption">Backend-controlled. Live gateways remain fail-closed until prerequisites pass.</div>
+          </div>
+          <button class="btn btn-primary" id="payment-settings-save">Save changes</button>
+        </div>
+        <div class="grid3" style="margin-top:14px">
+          ${[
+            ['walletDepositsEnabled', 'Wallet deposits'],
+            ['tournamentPaymentsEnabled', 'Tournament payments'],
+            ['withdrawalsEnabled', 'Withdrawals'],
+          ].map(([key, label]) => `
+            <label class="card" style="padding:12px">
+              <input type="checkbox" id="${key}" ${settings[key] === true ? 'checked' : ''} />
+              ${AdminUI.esc(label)}
+            </label>
+          `).join('')}
+        </div>
+        <div class="grid3" style="margin-top:12px">
+          ${[
+            ['walletDeposits', 'walletDepositsEnabled'],
+            ['tournamentPayments', 'tournamentPaymentsEnabled'],
+            ['withdrawals', 'withdrawalsEnabled'],
+          ].map(([key, field]) => `
+            <textarea id="message-${key}" maxlength="250" style="min-height:72px"
+              placeholder="${AdminUI.esc(field)} maintenance message">${AdminUI.esc(settings.maintenanceMessages?.[key] || '')}</textarea>
+          `).join('')}
+        </div>
+        ${blockers.length ? `
+          <div class="error-box" style="margin-top:12px">
+            <strong>Production blockers</strong>
+            <ul>${blockers.map((item) => `<li>${AdminUI.esc(item)}</li>`).join('')}</ul>
+          </div>
+        ` : `<div class="success-box" style="margin-top:12px">No server-side ZapUPI or transaction blockers detected.</div>`}
+      </div>`;
     root().innerHTML = AdminUI.layout(nav, `
       ${AdminUI.pageHead(title, extra.subtitle || 'Wallet and entry payments across the platform.')}
+      ${paymentSettingsCard}
       <div class="filters">
         <input id="p-search" placeholder="Search player or transaction ID..." value="${AdminUI.esc(params.search || '')}" />
         <select id="p-status">
@@ -1490,6 +1538,34 @@ const App = (() => {
       </div>`);
     AdminUI.bindShell();
     document.getElementById('p-status').value = params.status || extra.status || '';
+    const savePaymentSettings = document.getElementById('payment-settings-save');
+    if (savePaymentSettings) {
+      savePaymentSettings.onclick = async () => {
+        const reason = window.prompt('Reason for this payment settings change (required):');
+        if (!reason || reason.trim().length < 5) {
+          AdminUI.toast('A reason of at least 5 characters is required.', 'error');
+          return;
+        }
+        const body = {
+          walletDepositsEnabled: document.getElementById('walletDepositsEnabled').checked,
+          tournamentPaymentsEnabled: document.getElementById('tournamentPaymentsEnabled').checked,
+          withdrawalsEnabled: document.getElementById('withdrawalsEnabled').checked,
+          reason: reason.trim(),
+          maintenanceMessages: {
+            walletDeposits: document.getElementById('message-walletDeposits').value,
+            tournamentPayments: document.getElementById('message-tournamentPayments').value,
+            withdrawals: document.getElementById('message-withdrawals').value,
+          },
+        };
+        try {
+          await AdminAPI.updatePaymentSettings(body);
+          AdminUI.toast('Payment settings saved.', 'success');
+          await payments(nav, extra);
+        } catch (error) {
+          AdminUI.toast(error.message || 'Payment settings could not be saved.', 'error');
+        }
+      };
+    }
     const apply = (page = 1) => go(`${nav === 'withdrawals' ? 'withdrawals' : nav === 'payment-history' ? 'payment-history' : 'payments'}${qs({
       search: document.getElementById('p-search').value,
       status: document.getElementById('p-status').value,

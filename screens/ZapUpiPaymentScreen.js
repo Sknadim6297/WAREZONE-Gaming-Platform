@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -18,6 +18,8 @@ import { paymentService } from '../services/api';
 import { navigateAfterWalletTopup } from '../utils/walletFlow';
 import { COLORS, FONTS } from '../styles/theme';
 import { PAGE } from '../styles/pageTheme';
+import { AuthContext } from '../context/AuthContext';
+import { getPaymentMessage, isPaymentEnabled } from '../utils/paymentConfig';
 
 const POLL_MS = 2500;
 const AUTO_CONTINUE_SEC = 3;
@@ -114,6 +116,7 @@ function DetailRow({ label, value, last }) {
  * Wallet / join only after backend confirms.
  */
 export default function ZapUpiPaymentScreen({ navigation, route }) {
+  const { refreshPaymentConfig } = useContext(AuthContext);
   const {
     purpose: purposeParam,
     amount: amountParam,
@@ -126,6 +129,7 @@ export default function ZapUpiPaymentScreen({ navigation, route }) {
     teamSide,
     slotNumber,
     players,
+    refreshPaymentConfig,
     returnToTournamentId,
     returnScreen = 'TournamentDetails',
     pendingJoin,
@@ -347,6 +351,14 @@ export default function ZapUpiPaymentScreen({ navigation, route }) {
     setPaidAt(null);
 
     try {
+      const runtimeConfig = await refreshPaymentConfig();
+      const capability = isJoin ? 'tournamentPayments' : 'walletDeposits';
+      if (!isPaymentEnabled(capability, runtimeConfig)) {
+        throw Object.assign(
+          new Error(getPaymentMessage(capability, runtimeConfig)),
+          { code: 'PAYMENT_DISABLED' }
+        );
+      }
       let res;
       if (isJoin) {
         const body = { tournamentId };

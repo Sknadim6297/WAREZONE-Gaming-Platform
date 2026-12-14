@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useRef } from 'react';
+import React, { useState, useCallback, useContext, useRef } from 'react';
 import {
   View,
   Text,
@@ -20,10 +20,16 @@ import ScreenHeader from '../components/navigation/ScreenHeader';
 import BrandCoin from '../components/ui/BrandCoin';
 import AddCoinsModal from '../components/AddCoinsModal';
 import CenterDialog from '../components/CenterDialog';
-import { walletService, userService, paymentService } from '../services/api';
+import { walletService, userService } from '../services/api';
 import { clearWalletReturnParams, isWalletCredit } from '../utils/walletFlow';
 import { toPlayerMatchLabel } from '../utils/tournamentHelpers';
-import { isPaymentEnabled, WITHDRAW_DISABLED_MESSAGE, TESTING_ADD_HINT } from '../utils/paymentConfig';
+import {
+  getPaymentMessage,
+  isDemoTopupsEnabled,
+  isPaymentEnabled,
+  TESTING_ADD_HINT,
+} from '../utils/paymentConfig';
+import { AuthContext } from '../context/AuthContext';
 
 const formatAmount = (value) => {
   const n = Number(value) || 0;
@@ -31,6 +37,7 @@ const formatAmount = (value) => {
 };
 
 const MyWalletScreen = ({ navigation, route }) => {
+  const { paymentConfig, refreshPaymentConfig } = useContext(AuthContext);
   const paymentInFlight = useRef(false);
   const returnTournamentRef = useRef(null);
   const returnScreenRef = useRef('TournamentDetails');
@@ -97,6 +104,7 @@ const MyWalletScreen = ({ navigation, route }) => {
   useFocusEffect(
     useCallback(() => {
       loadWalletData();
+      refreshPaymentConfig();
       if (route.params?.returnToTournamentId) {
         returnTournamentRef.current = route.params.returnToTournamentId;
       }
@@ -109,6 +117,7 @@ const MyWalletScreen = ({ navigation, route }) => {
       }
     }, [
       loadWalletData,
+      refreshPaymentConfig,
       route.params?.openAddCoins,
       route.params?.returnToTournamentId,
       route.params?.returnScreen,
@@ -164,47 +173,22 @@ const MyWalletScreen = ({ navigation, route }) => {
         });
       };
 
-      // Step 1: Always ask the backend — it is the authoritative routing source.
-      // This avoids hitting the disabled /wallet/topup endpoint (and its 403) when
-      // ZapUPI is live, even if an older APK build has the client flag stale/false.
-      try {
-        const cfg = await paymentService.getConfig();
-        if (cfg?.enabled || cfg?.zapupiReady || cfg?.paymentEnabled) {
-          goToZapUpi();
-          return;
-        }
-        // Config OK but ZapUPI explicitly off → fall through to testing topup.
-      } catch {
-        // Network / auth error fetching config.
-        if (isPaymentEnabled()) {
-          goToZapUpi();
-          return;
-        }
-        // Otherwise fall through to testing topup.
-      }
-
-      // Step 2: Testing / demo mode — credit directly.
-      try {
-        const res = await walletService.topup({
-          amount: amountNum,
-          paymentMethod: 'testing',
-        });
-        setShowAddMoneyModal(false);
-        setAddAmount('');
-        await loadWalletData(true);
-        Alert.alert('Success', res?.message || `₹${amountNum} added to your wallet`);
+      const config = await refreshPaymentConfig();
+      if (isPaymentEnabled('walletDeposits', config)) {
+        goToZapUpi();
         return;
-      } catch (topupErr) {
-        // Safety net: backend switched to ZapUPI while client config was cached.
-        if (
-          topupErr?.code === 'USE_ZAPUPI' ||
-          /ZapUPI|Direct top-up is disabled/i.test(String(topupErr?.message || ''))
-        ) {
-          goToZapUpi();
-          return;
-        }
-        throw topupErr;
       }
+      if (!isDemoTopupsEnabled(config)) {
+        throw new Error(getPaymentMessage('walletDeposits', config));
+      }
+      const res = await walletService.topup({
+        amount: amountNum,
+        paymentMethod: 'testing',
+      });
+      setShowAddMoneyModal(false);
+      setAddAmount('');
+      await loadWalletData(true);
+      Alert.alert('Success', res?.message || `₹${amountNum} added to your wallet`);
     } catch (err) {
       Alert.alert('Could not add coins', err.message || 'Check your connection and try again.');
     } finally {
@@ -215,8 +199,9 @@ const MyWalletScreen = ({ navigation, route }) => {
 
   const handleWithdraw = async () => {
     if (processing) return;
-    if (!isPaymentEnabled()) {
-      Alert.alert('Testing mode', WITHDRAW_DISABLED_MESSAGE);
+    const config = await refreshPaymentConfig();
+    if (!isPaymentEnabled('withdrawals', config)) {
+      Alert.alert('Withdrawals unavailable', getPaymentMessage('withdrawals', config));
       return;
     }
     const amountNum = parseFloat(withdrawAmount.trim());
@@ -333,9 +318,10 @@ const MyWalletScreen = ({ navigation, route }) => {
           </TouchableOpacity>
           <TouchableOpacity
             style={[styles.actionBtn, { backgroundColor: PAGE.purple }]}
-            onPress={() => {
-              if (!isPaymentEnabled()) {
-                Alert.alert('Testing mode', WITHDRAW_DISABLED_MESSAGE);
+            onPress={async () => {
+              const config = await refreshPaymentConfig();
+              if (!isPaymentEnabled('withdrawals', config)) {
+                Alert.alert('Withdrawals unavailable', getPaymentMessage('withdrawals', config));
                 return;
               }
               setShowWithdrawModal(true);
@@ -387,9 +373,14 @@ const MyWalletScreen = ({ navigation, route }) => {
         onChangeAmount={(t) => setAddAmount(sanitizeAmountInput(t))}
         onSubmit={handleAddMoney}
         processing={processing}
-        title={isPaymentEnabled() ? 'Add Money' : 'Add Coins'}
-        hint={isPaymentEnabled() ? 'Pay with UPI QR (ZapUPI). Coins add after payment is confirmed.' : TESTING_ADD_HINT}
-        submitLabel={isPaymentEnabled() ? 'Pay & Add Money' : 'Add Coins'}
+        submitDisabled={!isPaymentEnabled('walletDeposits', paymentConfig) && !isDemoTopupsEnabled(paymentConfig)}
+        title={isPaymentEnabled('walletDeposits', paymentConfig) ? 'Add Money' : 'Add Coins'}
+        hint={isPaymentEnabled('walletDeposits', paymentConfig)
+          ? 'Pay with UPI QR (ZapUPI). Coins add after payment is confirmed.'
+          : isDemoTopupsEnabled(paymentConfig)
+            ? TESTING_ADD_HINT
+            : getPaymentMessage('walletDeposits', paymentConfig)}
+        submitLabel={isPaymentEnabled('walletDeposits', paymentConfig) ? 'Pay & Add Money' : 'Add Coins'}
       />
 
       <CenterDialog

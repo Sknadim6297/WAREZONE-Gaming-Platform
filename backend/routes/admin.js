@@ -9,8 +9,17 @@ const TournamentParticipant = require('../models/TournamentParticipant');
 const Tournament = require('../models/Tournament');
 const CoinPack = require('../models/CoinPack');
 const HomeConfig = require('../models/HomeConfig');
+const PaymentSettings = require('../models/PaymentSettings');
+const AdminAuditLog = require('../models/AdminAuditLog');
 const { authMiddleware } = require('../middleware/auth');
 const AdminPasswordReset = require('../models/AdminPasswordReset');
+const {
+  getPaymentSafety,
+  getPaymentSettings,
+  getPaymentAvailability,
+  normalizeSettings,
+} = require('../services/paymentAvailability');
+const { runInTransactionIfSupported } = require('../services/mongoTxn');
 const router = express.Router();
 
 const requireAdmin = async (req, res, next) => {
@@ -751,6 +760,152 @@ router.post('/tournaments/:tournamentId/complete', authMiddleware, async (req, r
 });
 
 // --- Home & wallet app content (admin) ---
+router.get('/payment-settings', authMiddleware, requireAdmin, async (req, res) => {
+  try {
+    const [settings, availability] = await Promise.all([
+      getPaymentSettings(),
+      getPaymentAvailability(),
+    ]);
+    res.json({
+      success: true,
+      settings,
+      safety: availability.safety,
+      capabilities: availability.capabilities,
+    });
+  } catch (error) {
+    console.error('[admin] payment settings read failed:', error.message);
+    res.status(503).json({ success: false, error: 'Payment settings are unavailable.' });
+  }
+});
+
+router.put('/payment-settings', authMiddleware, requireAdmin, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const booleanKeys = [
+      'walletDepositsEnabled',
+      'tournamentPaymentsEnabled',
+      'withdrawalsEnabled',
+    ];
+    if (booleanKeys.some((key) => typeof body[key] !== 'boolean')) {
+      return res.status(400).json({
+        success: false,
+        error: 'All payment capability flags must be explicit booleans.',
+      });
+    }
+
+    const reason = String(body.reason || '').trim();
+    if (reason.length < 5 || reason.length > 500) {
+      return res.status(400).json({
+        success: false,
+        error: 'A reason between 5 and 500 characters is required.',
+      });
+    }
+
+    const current = await getPaymentSettings();
+    const safety = await getPaymentSafety();
+    const safetyKey = {
+      walletDepositsEnabled: 'walletDeposits',
+      tournamentPaymentsEnabled: 'tournamentPayments',
+      withdrawalsEnabled: 'withdrawals',
+    };
+    const blockedEnable = booleanKeys.find((key) =>
+      body[key] === true &&
+      current[key] !== true &&
+      safety.canEnable[safetyKey[key]] !== true
+    );
+    if (blockedEnable) {
+      const blockers = safetyKey[blockedEnable] === 'withdrawals'
+        ? safety.withdrawalBlockers
+        : safety.zapupiBlockers;
+      return res.status(409).json({
+        success: false,
+        code: 'PAYMENT_PREREQUISITES_NOT_MET',
+        error: `Cannot enable ${safetyKey[blockedEnable]} yet.`,
+        blockers,
+      });
+    }
+
+    const messages = body.maintenanceMessages === undefined
+      ? current.maintenanceMessages
+      : body.maintenanceMessages;
+    const messageKeys = ['walletDeposits', 'tournamentPayments', 'withdrawals'];
+    if (
+      !messages ||
+      typeof messages !== 'object' ||
+      Array.isArray(messages) ||
+      messageKeys.some((key) =>
+        typeof messages[key] !== 'string' || messages[key].trim().length > 250
+      )
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: 'Each maintenance message must be a string of at most 250 characters.',
+      });
+    }
+
+    const nextSettings = {
+      walletDepositsEnabled: body.walletDepositsEnabled,
+      tournamentPaymentsEnabled: body.tournamentPaymentsEnabled,
+      withdrawalsEnabled: body.withdrawalsEnabled,
+      maintenanceMessages: {
+        walletDeposits: messages.walletDeposits.trim(),
+        tournamentPayments: messages.tournamentPayments.trim(),
+        withdrawals: messages.withdrawals.trim(),
+      },
+    };
+
+    const { result } = await runInTransactionIfSupported(async (session) => {
+      const query = PaymentSettings.findOne({ key: 'main' });
+      if (session) query.session(session);
+      const latest = normalizeSettings(await query.lean());
+      const racedEnable = booleanKeys.find((key) =>
+        nextSettings[key] === true &&
+        latest[key] !== true &&
+        safety.canEnable[safetyKey[key]] !== true
+      );
+      if (racedEnable) {
+        const error = new Error(`Cannot enable ${safetyKey[racedEnable]} yet.`);
+        error.code = 'PAYMENT_PREREQUISITES_NOT_MET';
+        error.status = 409;
+        throw error;
+      }
+
+      const options = { new: true, upsert: true, setDefaultsOnInsert: true };
+      if (session) options.session = session;
+      const updated = await PaymentSettings.findOneAndUpdate(
+        { key: 'main' },
+        { $set: nextSettings },
+        options
+      );
+      const auditOptions = session ? { session } : undefined;
+      await AdminAuditLog.create([{
+        adminId: req.userId,
+        action: 'PAYMENT_SETTINGS_UPDATED',
+        reason,
+        meta: { previous: latest, next: nextSettings },
+      }], auditOptions);
+      return updated;
+    }, { requireTransaction: true });
+
+    const availability = await getPaymentAvailability();
+    res.json({
+      success: true,
+      settings: normalizeSettings(result),
+      safety: availability.safety,
+      capabilities: availability.capabilities,
+    });
+  } catch (error) {
+    console.error('[admin] payment settings update failed:', error.message);
+    res.status(error.status || 500).json({
+      success: false,
+      code: error.code,
+      error: error.code === 'TRANSACTIONS_REQUIRED'
+        ? 'Payment settings require MongoDB multi-document transaction support.'
+        : error.message || 'Payment settings could not be updated.',
+    });
+  }
+});
+
 router.get('/home-config', authMiddleware, requireAdmin, async (req, res) => {
   try {
     let config = await HomeConfig.findOne({ key: 'main' });

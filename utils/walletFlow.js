@@ -1,6 +1,6 @@
 import { walletService } from '../services/api';
 import { getPaymentSplit } from './tournamentHelpers';
-import { isPaymentEnabled } from './paymentConfig';
+import { isDemoTopupsEnabled, isPaymentEnabled } from './paymentConfig';
 
 export const ZAPUPI_MIN_TOPUP = 10;
 
@@ -69,7 +69,8 @@ export function openRemainingJoinPayment(navigation, opts = {}) {
   const returnScreen = opts.returnScreen || 'TournamentDetails';
   const pendingJoin = opts.pendingJoin || null;
 
-  if (isPaymentEnabled()) {
+  if (isPaymentEnabled('walletDeposits', opts.config) ||
+      isPaymentEnabled('tournamentPayments', opts.config)) {
     root.navigate('ZapUpiPayment', {
       purpose: 'wallet_topup',
       amount,
@@ -79,6 +80,8 @@ export function openRemainingJoinPayment(navigation, opts = {}) {
     });
     return;
   }
+
+  if (!isDemoTopupsEnabled(opts.config)) return;
 
   navigateToAddCoins(navigation, {
     tournamentId,

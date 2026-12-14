@@ -34,6 +34,14 @@ services:
         value: "6545"
       - key: ZAPUPI_ENV
         value: test
+      - key: ZAPUPI_KEY
+        sync: false
+      - key: ZAPUPI_WEBHOOK_SECRET
+        sync: false
+      - key: ZAPUPI_LIVE_CASHIER_VERIFIED
+        value: "false"
+      - key: ZAPUPI_WEBHOOK_INGRESS_VERIFIED
+        value: "false"
       # Rollback API only — primary cron/jobs run on Hostinger (api.nazora.tech)
       - key: ENABLE_BACKGROUND_JOBS
         value: "false"
@@ -120,8 +128,6 @@ services:
         value: https://api.nazora.tech/api
       - key: EXPO_PUBLIC_APP_NAME
         value: WAREZONE
-      - key: EXPO_PUBLIC_PAYMENT_ENABLED
-        value: "false"
       - key: EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID
         value: 188535028372-q5ure3if58qkkrhgeimgrhoo5td7e9gs.apps.googleusercontent.com
       - key: EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID
