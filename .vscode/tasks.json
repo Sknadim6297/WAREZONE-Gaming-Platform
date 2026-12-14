@@ -1,0 +1,17 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Build Android APK",
+			"type": "shell",
+			"command": "npm",
+			"args": [
+				"run",
+				"build:android",
+				"--",
+				"--non-interactive"
+			],
+			"problemMatcher": []
+		}
+	]
+}
